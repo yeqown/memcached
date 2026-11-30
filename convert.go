@@ -39,7 +39,8 @@ func intToUint16(n int) (uint16, bool) {
 
 // intToUint32 converts a non-negative length to uint32 when it fits.
 func intToUint32(n int) (uint32, bool) {
-	if n < 0 || n > math.MaxUint32 {
+	// Compare in int64 so this builds on 32-bit targets, where math.MaxUint32 does not fit in int.
+	if n < 0 || int64(n) > int64(math.MaxUint32) {
 		return 0, false
 	}
 	var b [8]byte

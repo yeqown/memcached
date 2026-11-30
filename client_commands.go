@@ -563,7 +563,8 @@ func validateKeyAndValue(key, value []byte) error {
 		return ErrInvalidKey
 	}
 
-	if nValue := len(value); nValue > maxValueSize {
+	// Compare in int64 so this builds on 32-bit targets, where maxValueSize (MaxUint32) does not fit in int.
+	if nValue := len(value); int64(nValue) > int64(maxValueSize) {
 		return ErrInvalidValue
 	}
 
