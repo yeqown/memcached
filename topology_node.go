@@ -2,11 +2,10 @@ package memcached
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/pkg/errors"
 
 	"github.com/yeqown/memcached/resolver"
 )
@@ -54,7 +53,7 @@ func createConnFactory(
 	return func(ctx context.Context) (memcachedConn, error) {
 		cn, err := newConnContext(ctx, addr, dialTimeout)
 		if err != nil {
-			return nil, errors.Wrap(err, "newConnContext failed")
+			return nil, fmt.Errorf("newConnContext failed: %w", err)
 		}
 
 		if enableSASL {
@@ -91,7 +90,7 @@ func (n *node) getConn(ctx context.Context, borrowed *borrowedConn) error {
 
 	cn, err := n.pool.get(ctx)
 	if err != nil {
-		return errors.Wrap(err, "getConn failed")
+		return fmt.Errorf("getConn failed: %w", err)
 	}
 
 	if n.status() != nodeAvailable {

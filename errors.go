@@ -1,7 +1,8 @@
 package memcached
 
 import (
-	"github.com/pkg/errors"
+	"errors"
+
 	"github.com/yeqown/memcached/resolver"
 )
 

@@ -9,7 +9,6 @@ import (
 
 	"github.com/MakeNowJust/heredoc"
 	prompt "github.com/c-bata/go-prompt"
-	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"github.com/yeqown/log"
 )
@@ -49,14 +48,18 @@ func main() {
 
 	// 添加全局标志
 	rootCmd.PersistentFlags().StringVarP(
-		&servers, "servers", "s", "", "memcached server addresses, separated by comma, e.g. '127.0.0.1:11211'")
+		&servers, "servers", "s", "", "memcached server addresses, separated by comma, e.g. '127.0.0.1:11211'",
+	)
 	rootCmd.PersistentFlags().StringVarP(
-		&hashStrategy, "hash", "d", "rendezvous", "hash distribution algorithm: crc32, murmur3, rendezvous(default)")
+		&hashStrategy, "hash", "d", "rendezvous", "hash distribution algorithm: crc32, murmur3, rendezvous(default)",
+	)
 
 	rootCmd.PersistentFlags().DurationVarP(
-		&timeout, "timeout", "", 10*time.Second, "timeout for interactive mode, default 10s")
+		&timeout, "timeout", "", 10*time.Second, "timeout for interactive mode, default 10s",
+	)
 	rootCmd.PersistentFlags().BoolVarP(
-		&verbose, "verbose", "v", false, "enable verbose mode")
+		&verbose, "verbose", "v", false, "enable verbose mode",
+	)
 
 	rootCmd.AddCommand(
 		newVersionCommand(), // add version command
@@ -83,7 +86,7 @@ func runAsREPL(timeout time.Duration, servers, hashStrategy string) error {
 
 	manager, err := newContextManager()
 	if err != nil {
-		return errors.Wrap(err, "failed to create context manager")
+		return fmt.Errorf("failed to create context manager: %w", err)
 	}
 
 	// if servers are not empty, create a temporary context
@@ -103,7 +106,7 @@ func runAsREPL(timeout time.Duration, servers, hashStrategy string) error {
 
 	current, err := manager.getCurrentContext()
 	if err != nil {
-		return errors.Wrap(err, "failed to get current context")
+		return fmt.Errorf("failed to get current context: %w", err)
 	}
 
 	if len(contexts) > 0 && current == nil {
@@ -178,7 +181,6 @@ func newContextCommand() *cobra.Command {
 }
 
 func newKVCommand() *cobra.Command {
-
 	var contextName string
 
 	cmd := &cobra.Command{
@@ -217,7 +219,8 @@ func newKVCommand() *cobra.Command {
 
 	cmd.PersistentFlags().StringVarP(
 		&contextName,
-		"context", "c", "", "context name to use, if not set, use current context")
+		"context", "c", "", "context name to use, if not set, use current context",
+	)
 
 	cmd.AddCommand(
 		newKVGetCommand(),

@@ -2,13 +2,12 @@ package memcached
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	multierror "github.com/hashicorp/go-multierror"
-	pkgerrors "github.com/pkg/errors"
 
 	"github.com/yeqown/memcached/picker"
 	"github.com/yeqown/memcached/resolver"
@@ -66,7 +65,7 @@ func newTopology(
 	if err != nil {
 		_ = t.close()
 		// Preserve the initialization error.
-		return nil, pkgerrors.Wrap(err, "resolve failed")
+		return nil, fmt.Errorf("resolve failed: %w", err)
 	}
 
 	if nextAt != nil {
@@ -88,14 +87,14 @@ func (t *topology) pickNode(p picker.Picker, cmd, key []byte) (*node, error) {
 
 	addr, err := p.Pick(t.cachedAddrs, cmd, key)
 	if err != nil {
-		return nil, pkgerrors.Wrap(err, "pick node failed")
+		return nil, fmt.Errorf("pick node failed: %w", err)
 	}
 	if addr == nil {
-		return nil, pkgerrors.Wrap(ErrInvalidAddress, "nil picker address")
+		return nil, fmt.Errorf("nil picker address: %w", ErrInvalidAddress)
 	}
 	n := t.nodes[*addr]
 	if n == nil {
-		return nil, pkgerrors.Wrap(ErrInvalidAddress, "picker selected a node outside the available addresses")
+		return nil, fmt.Errorf("picker selected a node outside the available addresses: %w", ErrInvalidAddress)
 	}
 	return n, nil
 }
@@ -131,7 +130,7 @@ func (t *topology) apply(ctx context.Context, result resolver.ResolveResult) err
 	}
 	if len(result.Addrs) == 0 {
 		t.mu.Unlock()
-		return pkgerrors.Wrap(ErrInvalidAddress, "empty topology")
+		return fmt.Errorf("empty topology: %w", ErrInvalidAddress)
 	}
 	if result.Generation != 0 && result.Generation == t.generation {
 		t.mu.Unlock()
@@ -145,7 +144,7 @@ func (t *topology) apply(ctx context.Context, result resolver.ResolveResult) err
 	for _, addr := range result.Addrs {
 		if addr == nil {
 			t.mu.Unlock()
-			return pkgerrors.Wrap(ErrInvalidAddress, "nil topology node")
+			return fmt.Errorf("nil topology node: %w", ErrInvalidAddress)
 		}
 		if _, duplicate := seen[*addr]; duplicate {
 			log.Printf("topology: skipping duplicate node %s://%s", addr.Network, addr.Address)
@@ -193,7 +192,7 @@ func (t *topology) close() error {
 	var err error
 
 	if re := t.resolver.Close(); re != nil {
-		err = multierror.Append(err, pkgerrors.Wrap(re, "resolver close"))
+		err = errors.Join(err, fmt.Errorf("resolver close: %w", re))
 	}
 
 	t.mu.RLock()
@@ -205,7 +204,7 @@ func (t *topology) close() error {
 
 	for _, n := range nodes {
 		if ne := n.close(); ne != nil {
-			err = multierror.Append(err, pkgerrors.Wrap(ne, "node close"))
+			err = errors.Join(err, fmt.Errorf("node close: %w", ne))
 		}
 	}
 
@@ -226,11 +225,11 @@ func (t *topology) resolve(ctx context.Context) (nextAt *time.Time, err error) {
 		nextAt = &copyTime
 	}
 	if err != nil {
-		return nextAt, pkgerrors.Wrap(err, "resolver resolve failed")
+		return nextAt, fmt.Errorf("resolver resolve failed: %w", err)
 	}
 
 	if err = t.apply(ctx, result); err != nil {
-		return nextAt, pkgerrors.Wrap(err, "topology apply failed")
+		return nextAt, fmt.Errorf("topology apply failed: %w", err)
 	}
 
 	return nextAt, err

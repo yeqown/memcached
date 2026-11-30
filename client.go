@@ -3,13 +3,13 @@ package memcached
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	multierror "github.com/hashicorp/go-multierror"
-	pkgerrors "github.com/pkg/errors"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/yeqown/memcached/resolver"
@@ -79,7 +79,7 @@ func NewWithContext(ctx context.Context, addr string, opts ...ClientOption) (Cli
 
 	topology, err := newTopology(ctx, addr, options.resolver, options.resolveTimeout, makeNode, metrics)
 	if err != nil {
-		return nil, pkgerrors.Wrap(err, "newTopology failed")
+		return nil, fmt.Errorf("newTopology failed: %w", err)
 	}
 
 	return &client{
@@ -98,11 +98,11 @@ func (c *client) Close() error { return c.topology.close() }
 func (c *client) pickConn(ctx context.Context, cmd, key []byte, borrowed *borrowedConn) (*resolver.Addr, error) {
 	n, err := c.topology.pickNode(c.options.picker, cmd, key)
 	if err != nil {
-		return nil, pkgerrors.Wrap(err, "pick node failed")
+		return nil, fmt.Errorf("pick node failed: %w", err)
 	}
 
 	if err := n.getConn(ctx, borrowed); err != nil {
-		return n.addr, pkgerrors.Wrap(err, "alloc connection failed")
+		return n.addr, fmt.Errorf("alloc connection failed: %w", err)
 	}
 
 	return n.addr, nil
@@ -137,7 +137,7 @@ func (c *client) broadcastRequest(ctx context.Context, call callFunc, cmd string
 	nodes, err := c.topology.allNodes()
 	if err != nil {
 		finish(err)
-		return pkgerrors.Wrap(err, "broadcastRequest fetch nodes failed")
+		return fmt.Errorf("broadcastRequest fetch nodes failed: %w", err)
 	}
 
 	var (
@@ -163,7 +163,7 @@ func (c *client) broadcastRequest(ctx context.Context, call callFunc, cmd string
 
 	var multiErr error
 	for err := range errCh {
-		multiErr = multierror.Append(multiErr, err)
+		multiErr = errors.Join(multiErr, err)
 	}
 
 	finish(multiErr)
@@ -204,7 +204,7 @@ func (c *client) dispatchRequest(ctx context.Context, req *request, resp *respon
 	}
 	if err != nil {
 		finish(err)
-		return pkgerrors.Wrap(err, "pickConn failed")
+		return fmt.Errorf("pickConn failed: %w", err)
 	}
 	defer borrowed.release()
 
@@ -212,7 +212,7 @@ func (c *client) dispatchRequest(ctx context.Context, req *request, resp *respon
 
 	if err = req.send(ctx, borrowed.conn, c.options.writeTimeout); err != nil {
 		finish(err)
-		return pkgerrors.Wrap(err, "send failed")
+		return fmt.Errorf("send failed: %w", err)
 	}
 
 	err = resp.recv(ctx, borrowed.conn, c.options.readTimeout)
@@ -234,29 +234,29 @@ func authSASL(conn memcachedConn, username, password string) error {
 	// 1. first, list mechanisms the server supports
 	req, resp := saslListMechanisms()
 	if err := req.send(conn); err != nil {
-		return pkgerrors.Wrap(err, "authSASL send")
+		return fmt.Errorf("authSASL send: %w", err)
 	}
 	if err := resp.read(conn); err != nil {
-		return pkgerrors.Wrap(err, "authSASL recv")
+		return fmt.Errorf("authSASL recv: %w", err)
 	}
 	if err := resp.expect(_binaryStatusOK); err != nil {
-		return pkgerrors.Wrap(err, "authSASL")
+		return fmt.Errorf("authSASL: %w", err)
 	}
 
 	if !bytes.Contains(resp.value, []byte("PLAIN")) {
-		return pkgerrors.New("memcached server does not support PLAIN mechanism")
+		return errors.New("memcached server does not support PLAIN mechanism")
 	}
 
 	// 2. choose one mechanism and send the authentication request
 	req, resp = saslAuthRequestPlain(username, password)
 	if err := req.send(conn); err != nil {
-		return pkgerrors.Wrap(err, "authSASL send")
+		return fmt.Errorf("authSASL send: %w", err)
 	}
 	if err := resp.read(conn); err != nil {
-		return pkgerrors.Wrap(err, "authSASL recv")
+		return fmt.Errorf("authSASL recv: %w", err)
 	}
 	if err := resp.expect(_binaryStatusOK); err != nil {
-		return pkgerrors.Wrap(err, "authSASL")
+		return fmt.Errorf("authSASL: %w", err)
 	}
 
 	return nil

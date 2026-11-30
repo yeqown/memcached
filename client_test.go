@@ -17,7 +17,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	pkgerrors "github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -305,7 +304,7 @@ func TestClientPickConnFailureDoesNotLeakRemovedNode(t *testing.T) {
 				n := clientView(c).nodes[*a]
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				failure := pkgerrors.New("dial failed")
+				failure := errors.New("dial failed")
 				proceed := make(chan struct{})
 				var releaseOwner func()
 				if stage == "interrupted pool wait" {
@@ -354,6 +353,9 @@ func TestClientPickConnFailureDoesNotLeakRemovedNode(t *testing.T) {
 }
 
 func TestClientDispatchWithoutTracingDoesNotAllocateForKey(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("testing.AllocsPerRun is unreliable under the race detector")
+	}
 	for _, metricsEnabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("metrics=%t", metricsEnabled), func(t *testing.T) {
 			c := newTestClient(t, []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")})
@@ -399,7 +401,7 @@ func TestClientDispatchRecordsBorrowingAndRequestResult(t *testing.T) {
 					if tracingEnabled {
 						c.tracer = cfg.Tracer()
 					}
-					failure := pkgerrors.New("request failed")
+					failure := errors.New("request failed")
 					raw := newTestConn()
 					raw.respond = func([]byte) ([]byte, error) {
 						require.Zero(t, span.ends, "request I/O must run before ending its span")

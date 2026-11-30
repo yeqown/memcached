@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/c-bata/go-prompt"
-	"github.com/pkg/errors"
 	"github.com/yeqown/memcached"
 )
 
@@ -288,7 +287,7 @@ func (r *replCommander) handleMGet(ctx context.Context, args []string) error {
 			memcached.MetaGetFlagReturnHitBefore(),
 		)
 		if err != nil {
-			fmt.Printf("Encounter error while getting key '%s': %v\n", key, errors.Cause(err))
+			fmt.Printf("Encounter error while getting key '%s': %v\n", key, err)
 			continue
 		}
 

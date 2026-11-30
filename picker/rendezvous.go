@@ -2,9 +2,9 @@ package picker
 
 import (
 	"encoding/binary"
+	"fmt"
 	"strings"
 
-	"github.com/pkg/errors"
 	"github.com/yeqown/memcached/resolver"
 )
 
@@ -30,13 +30,13 @@ type rendezvousHashPicker struct {
 
 func (p *rendezvousHashPicker) Pick(addrs []*resolver.Addr, _, key []byte) (*resolver.Addr, error) {
 	if len(addrs) == 0 {
-		return nil, errors.Wrap(resolver.ErrInvalidAddress, "empty topology")
+		return nil, fmt.Errorf("empty topology: %w", resolver.ErrInvalidAddress)
 	}
 	var winner *resolver.Addr
 	var highest uint64
 	for _, addr := range addrs {
 		if addr == nil {
-			return nil, errors.Wrap(resolver.ErrInvalidAddress, "nil node")
+			return nil, fmt.Errorf("nil node: %w", resolver.ErrInvalidAddress)
 		}
 		score := p.score(addr, key)
 		if winner == nil || score > highest || score == highest && identityLess(addr, winner) {
