@@ -945,6 +945,8 @@ func TestResolveDelayClampsPastSchedule(t *testing.T) {
 	require.Equal(t, minResolveBackoff, resolveDelay(&past, now))
 	require.Equal(t, minResolveBackoff, resolveDelay(&now, now))
 
+	soon := now.Add(time.Millisecond)
+	require.Equal(t, time.Millisecond, resolveDelay(&soon, now))
 	future := now.Add(5 * time.Second)
 	require.Equal(t, 5*time.Second, resolveDelay(&future, now))
 	require.Equal(t, time.Duration(0), resolveDelay(nil, now))

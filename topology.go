@@ -282,13 +282,13 @@ func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 
 // resolveDelay returns how long to wait before the next resolve. Schedules at
 // or before now are clamped to minResolveBackoff so expired times do not
-// collapse into a busy loop.
+// collapse into a busy loop. Short positive intervals are preserved.
 func resolveDelay(nextAt *time.Time, now time.Time) time.Duration {
 	if nextAt == nil {
 		return 0
 	}
 	d := nextAt.Sub(now)
-	if d < minResolveBackoff {
+	if d <= 0 {
 		return minResolveBackoff
 	}
 	return d
