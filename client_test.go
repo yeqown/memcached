@@ -192,6 +192,23 @@ func TestClientResolverOwnsLifecycle(t *testing.T) {
 	})
 }
 
+
+func TestClientLiveServersSnapshot(t *testing.T) {
+	a := resolver.NewAddr("tcp", "a:11211")
+	b := resolver.NewAddr("tcp", "b:11211")
+	r := resolverFunc(func(context.Context, string) (resolver.ResolveResult, *time.Time, error) {
+		return resolver.ResolveResult{Addrs: []*resolver.Addr{a, b}}, nil, nil
+	})
+	cc, err := New("directory", WithResolver(r))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, cc.Close()) }()
+
+	live := cc.LiveServers()
+	require.Equal(t, []resolver.Addr{*a, *b}, live)
+	live[0].Address = "mutated:11211"
+	require.Equal(t, []resolver.Addr{*a, *b}, cc.LiveServers(), "LiveServers must return a defensive copy")
+}
+
 func TestClientStaticResolverRemainsUsableWithoutRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cc, err := New("a:11211")

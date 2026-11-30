@@ -243,6 +243,10 @@ func (t *topology) resolve(ctx context.Context) (nextAt *time.Time, err error) {
 	return nextAt, err
 }
 
+// minResolveBackoff prevents a past or zero nextResolveAt from spinning the
+// refresh loop with immediate re-resolves.
+const minResolveBackoff = time.Second
+
 func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 	if nextAt == nil {
 		return
@@ -250,7 +254,7 @@ func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 
 	var (
 		err   error
-		timer = time.NewTimer(time.Until(*nextAt))
+		timer = time.NewTimer(resolveDelay(nextAt, time.Now()))
 	)
 
 	defer func() {
@@ -258,7 +262,7 @@ func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 	}()
 
 	for nextAt != nil {
-		timer.Reset(time.Until(*nextAt))
+		timer.Reset(resolveDelay(nextAt, time.Now()))
 
 		select {
 		case <-ctx.Done():
@@ -274,4 +278,35 @@ func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 			log.Printf("topology: resolve failed: %v", err)
 		}
 	}
+}
+
+// resolveDelay returns how long to wait before the next resolve. Schedules at
+// or before now are clamped to minResolveBackoff so expired times do not
+// collapse into a busy loop.
+func resolveDelay(nextAt *time.Time, now time.Time) time.Duration {
+	if nextAt == nil {
+		return 0
+	}
+	d := nextAt.Sub(now)
+	if d < minResolveBackoff {
+		return minResolveBackoff
+	}
+	return d
+}
+
+// liveServers returns a copy of the current topology address snapshot.
+func (t *topology) liveServers() []resolver.Addr {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(t.cachedAddrs) == 0 {
+		return nil
+	}
+	out := make([]resolver.Addr, 0, len(t.cachedAddrs))
+	for _, addr := range t.cachedAddrs {
+		if addr == nil {
+			continue
+		}
+		out = append(out, *addr)
+	}
+	return out
 }

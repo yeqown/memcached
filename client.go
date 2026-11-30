@@ -25,6 +25,10 @@ type Client interface {
 	statisticsTextProtocolCommander
 	// TODO: support rawTextProtocolCommander
 	// rawTextProtocolCommander
+
+	// LiveServers returns a snapshot of the current topology addresses for
+	// readiness checks without creating throwaway probe clients.
+	LiveServers() []resolver.Addr
 }
 
 var _ Client = (*client)(nil)
@@ -91,6 +95,13 @@ func NewWithContext(ctx context.Context, addr string, opts ...ClientOption) (Cli
 }
 
 func (c *client) Close() error { return c.topology.close() }
+
+// LiveServers returns a copy of the addresses currently published by topology.
+// The client owns the configured resolver and closes it from Close; use this
+// snapshot for readiness instead of dialing disposable clients per shard.
+func (c *client) LiveServers() []resolver.Addr {
+	return c.topology.liveServers()
+}
 
 // pickConn routes and borrows a connection using the supplied request context.
 // It returns the selected address even if borrowing fails.

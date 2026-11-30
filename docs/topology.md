@@ -117,7 +117,8 @@ attempt timeout with valid cached data; topology accepts a successful result eve
 when the attempt context has expired. Explicit cancellation handling belongs to
 Resolver. Refreshes are serial, so no additional resolve mutex is needed. Errors
 keep the previous topology; the returned schedule controls retries, and nil stops
-refreshes even on error.
+refreshes even on error. Schedules at or before now wait at least one second
+before the next attempt so expired times do not busy-loop.
 
 Network/address identity compares the supplied strings directly. Different
 hostname, IP or port spellings are distinct identities and use separate pools.
