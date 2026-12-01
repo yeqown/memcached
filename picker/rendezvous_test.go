@@ -1,12 +1,12 @@
 package picker
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 
 	"github.com/yeqown/memcached/resolver"
 )
@@ -37,8 +37,12 @@ func TestRendezvousPreservesKeyPlacement(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("seed=%d/key=%s", test.seed, test.key), func(t *testing.T) {
 			addr, err := NewRendezvousHashPicker(test.seed).Pick(addrs, nil, []byte(test.key))
-			require.NoError(t, err)
-			require.Same(t, addrs[test.want], addr)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if addr != addrs[test.want] {
+				t.Fatalf("got addr %p, want %p", addr, addrs[test.want])
+			}
 		})
 	}
 }
@@ -52,7 +56,9 @@ func TestRendezvousCommonKeysDoNotAllocate(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	require.Zero(t, allocs, "routing common keys with the built-in hash must not allocate")
+	if allocs != 0 {
+		t.Fatalf("routing common keys with the built-in hash must not allocate: got %v", allocs)
+	}
 }
 
 func TestRendezvousCustomHashInput(t *testing.T) {
@@ -63,27 +69,12 @@ func TestRendezvousCustomHashInput(t *testing.T) {
 	})
 	addrs := []*resolver.Addr{resolver.NewAddr("tcp", "a:11211"), resolver.NewAddr("tcp6", "[::1]:11211")}
 	_, err := p.Pick(addrs, nil, []byte("key"))
-	require.NoError(t, err)
-	require.Equal(t, [][]byte{[]byte("\x03tcp\x07a:11211key"), []byte("\x04tcp6\x0b[::1]:11211key")}, inputs)
-}
-
-func BenchmarkRendezvousHashPicker(b *testing.B) {
-	for _, size := range []int{3, 10, 50} {
-		b.Run(fmt.Sprintf("nodes=%d", size), func(b *testing.B) {
-			addrs := make([]*resolver.Addr, size)
-			for i := range addrs {
-				addrs[i] = resolver.NewAddr("tcp", fmt.Sprintf("10.0.0.%d:11211", i+1))
-			}
-			p := NewRendezvousHashPicker(1)
-			key := []byte("review-key-0123456789")
-			b.ReportAllocs()
-			b.ResetTimer()
-			for b.Loop() {
-				if _, err := p.Pick(addrs, nil, key); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := [][]byte{[]byte("\x03tcp\x07a:11211key"), []byte("\x04tcp6\x0b[::1]:11211key")}
+	if !reflect.DeepEqual(inputs, want) {
+		t.Fatalf("got inputs %q, want %q", inputs, want)
 	}
 }
 
@@ -96,21 +87,37 @@ func TestRendezvousMembershipAndOrdering(t *testing.T) {
 	for i := range 2000 {
 		key := []byte(strconv.Itoa(i))
 		a, err := p.Pick(before, nil, key)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		selected[*a] = struct{}{}
 		b, err := p.Pick(expanded, nil, key)
-		require.NoError(t, err)
-		require.True(t, b.Address == "d:11211" || b.Address == a.Address, "expansion moved unrelated key %d", i)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if b.Address != "d:11211" && b.Address != a.Address {
+			t.Fatalf("expansion moved unrelated key %d", i)
+		}
 		c, err := p.Pick(removed, nil, key)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		if a.Address != "b:11211" {
-			require.Equal(t, a.Address, c.Address, "removal moved unrelated key %d", i)
+			if a.Address != c.Address {
+				t.Fatalf("removal moved unrelated key %d: got %q, want %q", i, c.Address, a.Address)
+			}
 		}
 		shuffled, err := p.Pick([]*resolver.Addr{before[2], before[0], before[1]}, nil, key)
-		require.NoError(t, err)
-		require.Equal(t, a.Address, shuffled.Address)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if shuffled.Address != a.Address {
+			t.Fatalf("got address %q, want %q", shuffled.Address, a.Address)
+		}
 	}
-	require.Len(t, selected, len(before), "sampled keys must reach every node")
+	if len(selected) != len(before) {
+		t.Fatalf("sampled keys must reach every node: got %d, want %d", len(selected), len(before))
+	}
 }
 
 func TestRendezvousTieByIdentity(t *testing.T) {
@@ -129,8 +136,12 @@ func TestRendezvousTieByIdentity(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			addr, err := p.Pick(test.nodes, nil, []byte("key"))
-			require.NoError(t, err)
-			require.Same(t, test.want, addr)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if addr != test.want {
+				t.Fatalf("got addr %p, want %p", addr, test.want)
+			}
 		})
 	}
 }
@@ -147,8 +158,32 @@ func TestRendezvousRejectsNilNode(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			addr, err := p.Pick(test.nodes, nil, []byte("key"))
-			require.ErrorIs(t, err, resolver.ErrInvalidAddress)
-			require.Nil(t, addr)
+			if !errors.Is(err, resolver.ErrInvalidAddress) {
+				t.Fatalf("got error %v, want %v", err, resolver.ErrInvalidAddress)
+			}
+			if addr != nil {
+				t.Fatalf("got addr %v, want nil", addr)
+			}
+		})
+	}
+}
+
+func BenchmarkRendezvousHashPicker(b *testing.B) {
+	for _, size := range []int{3, 10, 50} {
+		b.Run(fmt.Sprintf("nodes=%d", size), func(b *testing.B) {
+			addrs := make([]*resolver.Addr, size)
+			for i := range addrs {
+				addrs[i] = resolver.NewAddr("tcp", fmt.Sprintf("10.0.0.%d:11211", i+1))
+			}
+			p := NewRendezvousHashPicker(1)
+			key := []byte("review-key-0123456789")
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if _, err := p.Pick(addrs, nil, key); err != nil {
+					b.Fatal(err)
+				}
+			}
 		})
 	}
 }

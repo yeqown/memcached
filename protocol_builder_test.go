@@ -2,13 +2,12 @@ package memcached
 
 import (
 	"context"
+	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func Test_ProtocolBuilder(t *testing.T) {
@@ -18,7 +17,9 @@ func Test_ProtocolBuilder(t *testing.T) {
 		AddString("value")
 	defer builder.release()
 
-	assert.Equal(t, "set key 0 0 5\r\nvalue\r\n", string(builder.build()))
+	if !reflect.DeepEqual(string(builder.build()), "set key 0 0 5\r\nvalue\r\n") {
+		t.Errorf("got %#v, want %#v", string(builder.build()), "set key 0 0 5\r\nvalue\r\n")
+	}
 }
 
 func Test_ProtocolDeadlineSelection(t *testing.T) {
@@ -58,13 +59,23 @@ func Test_ProtocolDeadlineSelection(t *testing.T) {
 					cn := newTestConn()
 					isRead := direction == "read"
 					has := selectProximateDeadline(ctx, cn, tt.timeout, now, isRead)
-					assert.Equal(t, !tt.wantDeadline.IsZero(), has)
+					if !reflect.DeepEqual(has, !tt.wantDeadline.IsZero()) {
+						t.Errorf("got %#v, want %#v", has, !tt.wantDeadline.IsZero())
+					}
 					if isRead {
-						assert.Equal(t, tt.wantDeadline, cn.readDeadline)
-						assert.Zero(t, cn.writeDeadline)
+						if !reflect.DeepEqual(cn.readDeadline, tt.wantDeadline) {
+							t.Errorf("got %#v, want %#v", cn.readDeadline, tt.wantDeadline)
+						}
+						if !testIsZero(cn.writeDeadline) {
+							t.Errorf("got non-zero %#v", cn.writeDeadline)
+						}
 					} else {
-						assert.Equal(t, tt.wantDeadline, cn.writeDeadline)
-						assert.Zero(t, cn.readDeadline)
+						if !reflect.DeepEqual(cn.writeDeadline, tt.wantDeadline) {
+							t.Errorf("got %#v, want %#v", cn.writeDeadline, tt.wantDeadline)
+						}
+						if !testIsZero(cn.readDeadline) {
+							t.Errorf("got non-zero %#v", cn.readDeadline)
+						}
 					}
 				})
 			}
@@ -82,13 +93,23 @@ func Test_UDPSend(t *testing.T) {
 	req.udpEnabled = true
 	cn := newTestConn()
 
-	require.NoError(t, req.send(context.Background(), cn, 0))
-	require.Len(t, cn.writes, 1)
-	assert.Equal(t, []byte("\x00\x01\x00\x00\x00\x01\x00\x00get key\r\n"), cn.writes[0])
-	assert.Equal(t, []byte("get key\r\n"), req.raw)
+	if err := req.send(context.Background(), cn, 0); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cn.writes) != 1 {
+		t.Fatalf("got len=%d, want %d", len(cn.writes), 1)
+	}
+	if !reflect.DeepEqual(cn.writes[0], []byte("\x00\x01\x00\x00\x00\x01\x00\x00get key\r\n")) {
+		t.Errorf("got %#v, want %#v", cn.writes[0], []byte("\x00\x01\x00\x00\x00\x01\x00\x00get key\r\n"))
+	}
+	if !reflect.DeepEqual(req.raw, []byte("get key\r\n")) {
+		t.Errorf("got %#v, want %#v", req.raw, []byte("get key\r\n"))
+	}
 
 	cn.writeErr = io.ErrClosedPipe
-	assert.ErrorIs(t, req.sendUDP(cn), io.ErrClosedPipe)
+	if err := req.sendUDP(cn); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("got error %v, want %v", err, io.ErrClosedPipe)
+	}
 }
 
 func Test_parseUDPHeader(t *testing.T) {
@@ -103,7 +124,9 @@ func Test_parseUDPHeader(t *testing.T) {
 		{name: "payload", raw: udpDatagram([]byte("END\r\n")), want: []byte("END\r\n")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, parseUDPHeader(tt.raw))
+			if !reflect.DeepEqual(parseUDPHeader(tt.raw), tt.want) {
+				t.Errorf("got %#v, want %#v", parseUDPHeader(tt.raw), tt.want)
+			}
 		})
 	}
 }
@@ -158,12 +181,20 @@ func Test_UDPReceive(t *testing.T) {
 
 			err := resp.recv(context.Background(), newTestConn(tt.received...), 0)
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
-				assert.Empty(t, resp.rawLines)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
+				if !testIsEmpty(resp.rawLines) {
+					t.Errorf("got non-empty %#v", resp.rawLines)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, resp.rawLines)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(resp.rawLines, tt.want) {
+				t.Errorf("got %#v, want %#v", resp.rawLines, tt.want)
+			}
 		})
 	}
 }
@@ -189,10 +220,14 @@ func Test_ProtocolFaultLines(t *testing.T) {
 		t.Run(strings.TrimSpace(tt.line), func(t *testing.T) {
 			err := forecastCommonFaultLine([]byte(tt.line))
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
 				return
 			}
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 		})
 	}
 }
@@ -201,22 +236,34 @@ func Test_ProtocolResponseStatus(t *testing.T) {
 	t.Run("matching status", func(t *testing.T) {
 		resp := buildLimitedLineResponse(1)
 		defer resp.release()
-		require.NoError(t, resp.recv(context.Background(), newTestConn([]byte("STORED\r\n")), 0))
-		assert.NoError(t, resp.expect([]byte("STORED\r\n")))
+		if err := resp.recv(context.Background(), newTestConn([]byte("STORED\r\n")), 0); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := resp.expect([]byte("STORED\r\n")); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
 	})
 
 	t.Run("unexpected status", func(t *testing.T) {
 		resp := buildLimitedLineResponse(1)
 		defer resp.release()
-		require.NoError(t, resp.recv(context.Background(), newTestConn([]byte("DELETED\r\n")), 0))
-		assert.ErrorContains(t, resp.expect([]byte("STORED\r\n")), "unexpected response")
+		if err := resp.recv(context.Background(), newTestConn([]byte("DELETED\r\n")), 0); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := resp.expect([]byte("STORED\r\n")); err == nil || !strings.Contains(err.Error(), "unexpected response") {
+			t.Errorf("error %v does not contain %v", resp.expect([]byte("STORED\r\n")), "unexpected response")
+		}
 	})
 
 	t.Run("status requires one line", func(t *testing.T) {
 		resp := buildLimitedLineResponse(2)
 		defer resp.release()
-		require.NoError(t, resp.recv(context.Background(), newTestConn([]byte("STORED\r\nSTORED\r\n")), 0))
-		assert.ErrorIs(t, resp.expect([]byte("STORED\r\n")), ErrMalformedResponse)
+		if err := resp.recv(context.Background(), newTestConn([]byte("STORED\r\nSTORED\r\n")), 0); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := resp.expect([]byte("STORED\r\n")); !errors.Is(err, ErrMalformedResponse) {
+			t.Errorf("got error %v, want %v", err, ErrMalformedResponse)
+		}
 	})
 
 	t.Run("quiet response does not read", func(t *testing.T) {
@@ -224,8 +271,12 @@ func Test_ProtocolResponseStatus(t *testing.T) {
 		defer resp.release()
 		cn := newTestConn()
 		cn.readErr = io.ErrUnexpectedEOF
-		require.NoError(t, resp.recv(context.Background(), cn, 0))
-		assert.NoError(t, resp.expect([]byte("STORED\r\n")))
+		if err := resp.recv(context.Background(), cn, 0); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := resp.expect([]byte("STORED\r\n")); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
 	})
 
 	t.Run("read failure", func(t *testing.T) {
@@ -233,11 +284,15 @@ func Test_ProtocolResponseStatus(t *testing.T) {
 		defer resp.release()
 		cn := newTestConn()
 		cn.readErr = io.ErrUnexpectedEOF
-		assert.ErrorIs(t, resp.recv(context.Background(), cn, 0), io.ErrUnexpectedEOF)
+		if !errors.Is(resp.recv(context.Background(), cn, 0), io.ErrUnexpectedEOF) {
+			t.Errorf("got error %v, want %v", resp.recv(context.Background(), cn, 0), io.ErrUnexpectedEOF)
+		}
 	})
 
 	t.Run("unknown response framing", func(t *testing.T) {
 		resp := &response{}
-		assert.ErrorIs(t, resp.recv(context.Background(), newTestConn(), 0), ErrUnknownIndicator)
+		if !errors.Is(resp.recv(context.Background(), newTestConn(), 0), ErrUnknownIndicator) {
+			t.Errorf("got error %v, want %v", resp.recv(context.Background(), newTestConn(), 0), ErrUnknownIndicator)
+		}
 	})
 }

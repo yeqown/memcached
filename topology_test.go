@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -12,7 +13,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 
@@ -38,16 +38,28 @@ func TestTopologyUpdatesMembership(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			top := newTestTopology(t, []*resolver.Addr{a, b})
 			old := topologyView(top)
-			require.NoError(t, applyTopology(top, test.next))
+			if err := applyTopology(top, test.next); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			current := topologyView(top)
-			require.Len(t, current.nodes, len(test.next))
-			require.ElementsMatch(t, test.next, current.addrs, "published routing addresses must match the resolved membership")
-			require.Same(t, old.nodes[*b], current.nodes[*b])
+			if len(current.nodes) != len(test.next) {
+				t.Fatalf("got len=%d, want %d", len(current.nodes), len(test.next))
+			}
+			if !testElementsMatch(current.addrs, test.next) {
+				t.Fatalf("published routing addresses must match the resolved membership: elements mismatch: got %#v, want %#v", current.addrs, test.next)
+			}
+			if current.nodes[*b] != old.nodes[*b] {
+				t.Fatalf("got %p, want %p", current.nodes[*b], old.nodes[*b])
+			}
 			if test.removed {
-				require.NotContains(t, current.nodes, *a)
+				if _, ok := current.nodes[*a]; ok {
+					t.Fatalf("%v unexpectedly contains %v", current.nodes, *a)
+				}
 				requireNodeClosed(t, old.nodes[*a])
 			} else {
-				require.Same(t, old.nodes[*a], current.nodes[*a])
+				if current.nodes[*a] != old.nodes[*a] {
+					t.Fatalf("got %p, want %p", current.nodes[*a], old.nodes[*a])
+				}
 			}
 		})
 	}
@@ -56,31 +68,53 @@ func TestTopologyUpdatesMembership(t *testing.T) {
 func TestTopologyKeepsResolverOrder(t *testing.T) {
 	a, b, c := resolver.NewAddr("tcp", "a:11211"), resolver.NewAddr("tcp", "b:11211"), resolver.NewAddr("tcp", "c:11211")
 	top := newTestTopology(t, []*resolver.Addr{b, a})
-	require.Equal(t, []*resolver.Addr{b, a}, topologyView(top).addrs)
-	require.NoError(t, applyTopology(top, []*resolver.Addr{c, a, b}))
-	require.Equal(t, []*resolver.Addr{c, a, b}, topologyView(top).addrs)
+	if !reflect.DeepEqual(topologyView(top).addrs, []*resolver.Addr{b, a}) {
+		t.Fatalf("got %#v, want %#v", topologyView(top).addrs, []*resolver.Addr{b, a})
+	}
+	if err := applyTopology(top, []*resolver.Addr{c, a, b}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(topologyView(top).addrs, []*resolver.Addr{c, a, b}) {
+		t.Fatalf("got %#v, want %#v", topologyView(top).addrs, []*resolver.Addr{c, a, b})
+	}
 }
 
 func TestTopologyUsesNetworkAndAddressIdentity(t *testing.T) {
 	a, b := resolver.NewAddr("tcp", "127.0.0.1:11211"), resolver.NewAddr("tcp4", "127.0.0.1:11211")
 	top := newTestTopology(t, []*resolver.Addr{a, b})
 	before := topologyView(top)
-	require.Len(t, before.nodes, 2)
-	require.NotSame(t, before.nodes[*a], before.nodes[*b])
-	require.NoError(t, applyTopology(top, []*resolver.Addr{a.Clone(), b.Clone()}))
+	if len(before.nodes) != 2 {
+		t.Fatalf("got len=%d, want %d", len(before.nodes), 2)
+	}
+	if before.nodes[*a] == before.nodes[*b] {
+		t.Fatalf("got same pointer %p", before.nodes[*a])
+	}
+	if err := applyTopology(top, []*resolver.Addr{a.Clone(), b.Clone()}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	current := topologyView(top)
-	require.Same(t, before.nodes[*a], current.nodes[*a])
-	require.Same(t, before.nodes[*b], current.nodes[*b])
+	if current.nodes[*a] != before.nodes[*a] {
+		t.Fatalf("got %p, want %p", current.nodes[*a], before.nodes[*a])
+	}
+	if current.nodes[*b] != before.nodes[*b] {
+		t.Fatalf("got %p, want %p", current.nodes[*b], before.nodes[*b])
+	}
 }
 
 func TestTopologyOwnsRoutingInputs(t *testing.T) {
 	a := resolver.NewAddr("tcp", "cache.example:11211")
 	top := newTestTopology(t, []*resolver.Addr{resolver.NewAddr("tcp", "other:11211")})
-	require.NoError(t, applyTopology(top, []*resolver.Addr{a}))
+	if err := applyTopology(top, []*resolver.Addr{a}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	a.Network, a.Address = "udp", "changed:11211"
 	view := topologyView(top)
-	require.Equal(t, resolver.Addr{Network: "tcp", Address: "cache.example:11211"}, *view.addrs[0])
-	require.Contains(t, view.nodes, resolver.Addr{Network: "tcp", Address: "cache.example:11211"})
+	if !reflect.DeepEqual(*view.addrs[0], resolver.Addr{Network: "tcp", Address: "cache.example:11211"}) {
+		t.Fatalf("got %#v, want %#v", *view.addrs[0], resolver.Addr{Network: "tcp", Address: "cache.example:11211"})
+	}
+	if _, ok := view.nodes[resolver.Addr{Network: "tcp", Address: "cache.example:11211"}]; !ok {
+		t.Fatalf("%v does not contain %v", view.nodes, resolver.Addr{Network: "tcp", Address: "cache.example:11211"})
+	}
 }
 
 func TestTopologyInvalidRefreshPreservesNodes(t *testing.T) {
@@ -88,8 +122,12 @@ func TestTopologyInvalidRefreshPreservesNodes(t *testing.T) {
 	top := newTestTopology(t, []*resolver.Addr{a})
 	before := topologyView(top)
 	for _, addrs := range [][]*resolver.Addr{nil, {nil}, {a, a.Clone(), nil}} {
-		require.Error(t, applyTopology(top, addrs))
-		require.Equal(t, before, topologyView(top))
+		if applyTopology(top, addrs) == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if !reflect.DeepEqual(topologyView(top), before) {
+			t.Fatalf("got %#v, want %#v", topologyView(top), before)
+		}
 	}
 }
 
@@ -107,39 +145,73 @@ func TestTopologyResolveSkipsDuplicateNodes(t *testing.T) {
 	})
 
 	nextAt, err := top.resolve(t.Context())
-	require.NoError(t, err, "duplicate identities must not prevent publication")
-	require.Equal(t, &next, nextAt)
+	if err != nil {
+		t.Fatalf("duplicate identities must not prevent publication: %v", err)
+	}
+	if !reflect.DeepEqual(nextAt, &next) {
+		t.Fatalf("got %#v, want %#v", nextAt, &next)
+	}
 	view := topologyView(top)
 	want := []*resolver.Addr{b, udpA, a}
-	require.Equal(t, want, view.addrs, "routing must preserve the first occurrence of each identity")
-	require.Equal(t, uint64(2), view.generation)
-	require.Len(t, view.nodes, 3)
-	require.Same(t, before.nodes[*a], view.nodes[*a])
-	require.Same(t, before.nodes[*b], view.nodes[*b])
+	if !reflect.DeepEqual(view.addrs, want) {
+		t.Fatalf("routing must preserve the first occurrence of each identity: got %#v, want %#v", view.addrs, want)
+	}
+	if !reflect.DeepEqual(view.generation, uint64(2)) {
+		t.Fatalf("got %#v, want %#v", view.generation, uint64(2))
+	}
+	if len(view.nodes) != 3 {
+		t.Fatalf("got len=%d, want %d", len(view.nodes), 3)
+	}
+	if view.nodes[*a] != before.nodes[*a] {
+		t.Fatalf("got %p, want %p", view.nodes[*a], before.nodes[*a])
+	}
+	if view.nodes[*b] != before.nodes[*b] {
+		t.Fatalf("got %p, want %p", view.nodes[*b], before.nodes[*b])
+	}
 	nodes, err := top.allNodes()
-	require.NoError(t, err)
-	require.Len(t, nodes, len(want), "broadcast must target each identity once")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(nodes) != len(want) {
+		t.Fatalf("broadcast must target each identity once: got len=%d, want %d", len(nodes), len(want))
+	}
 	for i, addr := range want {
-		require.Equal(t, addr, nodes[i].addr)
+		if !reflect.DeepEqual(nodes[i].addr, addr) {
+			t.Fatalf("got %#v, want %#v", nodes[i].addr, addr)
+		}
 	}
 }
 
 func TestTopologyCloseDrainsRemovedNode(t *testing.T) {
 	top := newTestTopology(t, []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")})
 	n, err := top.pickNode(picker.NewCRC32HashPicker(), nil, nil)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	raw := newTestConn()
 	n.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 	_, releaseFn, err := getTestNodeConn(t.Context(), n)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	defer releaseFn()
-	require.NoError(t, applyTopology(top, []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}))
-	require.NoError(t, top.close())
-	require.Equal(t, nodeDraining, n.status())
-	require.Zero(t, raw.closes.Load(), "shutdown preserves the borrowed connection")
+	if err := applyTopology(top, []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := top.close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(n.status(), nodeDraining) {
+		t.Fatalf("got %#v, want %#v", n.status(), nodeDraining)
+	}
+	if !testIsZero(raw.closes.Load()) {
+		t.Fatalf("shutdown preserves the borrowed connection: got non-zero %#v", raw.closes.Load())
+	}
 	releaseFn()
 	requireNodeClosed(t, n)
-	require.EqualValues(t, 1, raw.closes.Load())
+	if !testEqualValues(raw.closes.Load(), 1) {
+		t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+	}
 }
 
 func TestTopologySelectionAndLookupUseSameMembership(t *testing.T) {
@@ -174,12 +246,22 @@ func TestTopologySelectionAndLookupUseSameMembership(t *testing.T) {
 	}
 	finish()
 	<-picked
-	require.NoError(t, pickErr)
-	require.NoError(t, <-updated)
+	if pickErr != nil {
+		t.Fatalf("unexpected error: %v", pickErr)
+	}
+	if <-updated != nil {
+		t.Fatalf("unexpected error: %v", <-updated)
+	}
 	cn, releaseFn, err := getTestNodeConn(context.Background(), inst)
-	require.ErrorIs(t, err, ErrInstanceAbnormal, "selection does not reserve a connection before removal")
-	require.Nil(t, cn)
-	require.Nil(t, releaseFn)
+	if !errors.Is(err, ErrInstanceAbnormal) {
+		t.Fatalf("selection does not reserve a connection before removal: got error %v, want %v", err, ErrInstanceAbnormal)
+	}
+	if cn != nil {
+		t.Fatalf("got %#v, want nil", cn)
+	}
+	if releaseFn != nil {
+		t.Fatal("got non-nil releaseFn, want nil")
+	}
 	requireNodeClosed(t, inst)
 }
 
@@ -190,23 +272,47 @@ func TestTopologyRemovalAndReaddUsesNewPool(t *testing.T) {
 	raw := newTestConn()
 	old.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 	_, releaseOld, err := getTestNodeConn(t.Context(), old)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	defer releaseOld()
-	require.NoError(t, applyTopology(top, []*resolver.Addr{b}))
-	require.Equal(t, nodeDraining, old.status())
+	if err := applyTopology(top, []*resolver.Addr{b}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(old.status(), nodeDraining) {
+		t.Fatalf("got %#v, want %#v", old.status(), nodeDraining)
+	}
 	cn, releaseFn, err := getTestNodeConn(t.Context(), old)
-	require.ErrorIs(t, err, ErrInstanceAbnormal, "removal rejects a selected node before borrowing")
-	require.Nil(t, cn)
-	require.Nil(t, releaseFn)
-	require.NoError(t, applyTopology(top, []*resolver.Addr{a, b}))
+	if !errors.Is(err, ErrInstanceAbnormal) {
+		t.Fatalf("removal rejects a selected node before borrowing: got error %v, want %v", err, ErrInstanceAbnormal)
+	}
+	if cn != nil {
+		t.Fatalf("got %#v, want nil", cn)
+	}
+	if releaseFn != nil {
+		t.Fatal("got non-nil releaseFn, want nil")
+	}
+	if err := applyTopology(top, []*resolver.Addr{a, b}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	current := topologyView(top).nodes[*a]
-	require.NotSame(t, old, current)
-	require.NotSame(t, old.pool, current.pool)
-	require.Zero(t, raw.closes.Load())
+	if old == current {
+		t.Fatalf("got same pointer %p", old)
+	}
+	if old.pool == current.pool {
+		t.Fatalf("got same pointer %p", old.pool)
+	}
+	if !testIsZero(raw.closes.Load()) {
+		t.Fatalf("got non-zero %#v", raw.closes.Load())
+	}
 	releaseOld()
 	requireNodeClosed(t, old)
-	require.EqualValues(t, 1, raw.closes.Load())
-	require.Equal(t, nodeAvailable, current.status())
+	if !testEqualValues(raw.closes.Load(), 1) {
+		t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+	}
+	if !reflect.DeepEqual(current.status(), nodeAvailable) {
+		t.Fatalf("got %#v, want %#v", current.status(), nodeAvailable)
+	}
 }
 
 func TestTopologyRemovalDoesNotWaitForOtherNodes(t *testing.T) {
@@ -217,17 +323,27 @@ func TestTopologyRemovalDoesNotWaitForOtherNodes(t *testing.T) {
 		raw := newTestConn()
 		initial.nodes[*b].pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 		_, release, err := getTestNodeConn(t.Context(), initial.nodes[*b])
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		defer release()
 		done := make(chan error, 1)
 		go func() { done <- applyTopology(top, []*resolver.Addr{b}) }()
 		synctest.Wait()
-		require.Len(t, done, 1, "a lease on a retained node must not delay removal")
-		require.NoError(t, <-done)
+		if len(done) != 1 {
+			t.Fatalf("a lease on a retained node must not delay removal: got len=%d, want %d", len(done), 1)
+		}
+		if <-done != nil {
+			t.Fatalf("unexpected error: %v", <-done)
+		}
 		requirePoolClosed(t, initial.nodes[*a].pool)
-		require.Zero(t, raw.closes.Load())
+		if !testIsZero(raw.closes.Load()) {
+			t.Fatalf("got non-zero %#v", raw.closes.Load())
+		}
 		release()
-		require.Equal(t, 1, raw.pool.stats().IdleConns)
+		if !reflect.DeepEqual(raw.pool.stats().IdleConns, 1) {
+			t.Fatalf("got %#v, want %#v", raw.pool.stats().IdleConns, 1)
+		}
 	})
 }
 
@@ -246,30 +362,46 @@ func TestTopologyRemovalRejectsBorrowingDuringIdleClose(t *testing.T) {
 			raw.onClose = func() { <-proceed }
 			n.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 			_, release, err := getTestNodeConn(t.Context(), n)
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			release()
 		}
 
 		done := make(chan error, 1)
 		go func() { done <- applyTopology(top, []*resolver.Addr{c}) }()
 		synctest.Wait()
-		require.Equal(t, []*resolver.Addr{c}, topologyView(top).addrs)
+		if !reflect.DeepEqual(topologyView(top).addrs, []*resolver.Addr{c}) {
+			t.Fatalf("got %#v, want %#v", topologyView(top).addrs, []*resolver.Addr{c})
+		}
 		for _, addr := range []*resolver.Addr{a, b} {
 			n := before.nodes[*addr]
 			cn, release, err := getTestNodeConn(t.Context(), n)
 			if release != nil {
 				release()
 			}
-			require.ErrorIs(t, err, ErrInstanceAbnormal, "every removed node must reject borrowing while idle closes are blocked")
-			require.Nil(t, cn)
-			require.True(t, n.pool.stats().Closed, "a slow close must not delay another node's pool shutdown")
+			if !errors.Is(err, ErrInstanceAbnormal) {
+				t.Fatalf("every removed node must reject borrowing while idle closes are blocked: got error %v, want %v", err, ErrInstanceAbnormal)
+			}
+			if cn != nil {
+				t.Fatalf("got %#v, want nil", cn)
+			}
+			if !n.pool.stats().Closed {
+				t.Fatalf("a slow close must not delay another node's pool shutdown")
+			}
 		}
-		require.Len(t, done, 1, "publication must not wait for idle connection closes")
-		require.NoError(t, <-done)
+		if len(done) != 1 {
+			t.Fatalf("publication must not wait for idle connection closes: got len=%d, want %d", len(done), 1)
+		}
+		if <-done != nil {
+			t.Fatalf("unexpected error: %v", <-done)
+		}
 		finish()
 		synctest.Wait()
 		for _, addr := range []*resolver.Addr{a, b} {
-			require.Equal(t, nodeClosed, before.nodes[*addr].status())
+			if !reflect.DeepEqual(before.nodes[*addr].status(), nodeClosed) {
+				t.Fatalf("got %#v, want %#v", before.nodes[*addr].status(), nodeClosed)
+			}
 		}
 	})
 }
@@ -293,8 +425,14 @@ func TestTopologyIdleCloseDoesNotDelayRefresh(t *testing.T) {
 		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node {
 			return newTestNode(t, addr, 4)
 		}, nil)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, top.close()) }()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer func() {
+			if err := top.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}()
 		removed := topologyView(top).nodes[*a]
 		proceed := make(chan struct{})
 		finish := sync.OnceFunc(func() { close(proceed) })
@@ -303,19 +441,29 @@ func TestTopologyIdleCloseDoesNotDelayRefresh(t *testing.T) {
 		raw.onClose = func() { <-proceed }
 		removed.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 		_, release, err := getTestNodeConn(t.Context(), removed)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		release()
 
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.Equal(t, int32(2), calls.Load())
-		require.Equal(t, nodeDraining, removed.status())
+		if !reflect.DeepEqual(calls.Load(), int32(2)) {
+			t.Fatalf("got %#v, want %#v", calls.Load(), int32(2))
+		}
+		if !reflect.DeepEqual(removed.status(), nodeDraining) {
+			t.Fatalf("got %#v, want %#v", removed.status(), nodeDraining)
+		}
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.Equal(t, int32(3), calls.Load(), "the next discovery must run while a removed node's idle close is blocked")
+		if !reflect.DeepEqual(calls.Load(), int32(3)) {
+			t.Fatalf("the next discovery must run while a removed node's idle close is blocked: got %#v, want %#v", calls.Load(), int32(3))
+		}
 		finish()
 		synctest.Wait()
-		require.Equal(t, nodeClosed, removed.status())
+		if !reflect.DeepEqual(removed.status(), nodeClosed) {
+			t.Fatalf("got %#v, want %#v", removed.status(), nodeClosed)
+		}
 	})
 }
 
@@ -341,22 +489,38 @@ func TestTopologyResolverScheduleAndError(t *testing.T) {
 			}
 		})
 		top, err := newTopology(t.Context(), "http://directory", r, 5*time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, top.close()) }()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer func() {
+			if err := top.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}()
 		synctest.Wait()
-		require.Equal(t, int32(1), calls.Load())
+		if !reflect.DeepEqual(calls.Load(), int32(1)) {
+			t.Fatalf("got %#v, want %#v", calls.Load(), int32(1))
+		}
 		time.Sleep(time.Hour - time.Second)
 		synctest.Wait()
-		require.Equal(t, int32(1), calls.Load(), "resolution must wait for the supplied schedule")
+		if !reflect.DeepEqual(calls.Load(), int32(1)) {
+			t.Fatalf("resolution must wait for the supplied schedule: got %#v, want %#v", calls.Load(), int32(1))
+		}
 		time.Sleep(time.Second)
 		synctest.Wait()
-		require.Equal(t, int32(2), calls.Load())
+		if !reflect.DeepEqual(calls.Load(), int32(2)) {
+			t.Fatalf("got %#v, want %#v", calls.Load(), int32(2))
+		}
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		require.Equal(t, int32(3), calls.Load(), "an error with a retry schedule must continue discovery")
+		if !reflect.DeepEqual(calls.Load(), int32(3)) {
+			t.Fatalf("an error with a retry schedule must continue discovery: got %#v, want %#v", calls.Load(), int32(3))
+		}
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()
-		require.Equal(t, int32(3), calls.Load(), "a nil schedule stops discovery")
+		if !reflect.DeepEqual(calls.Load(), int32(3)) {
+			t.Fatalf("a nil schedule stops discovery: got %#v, want %#v", calls.Load(), int32(3))
+		}
 	})
 }
 
@@ -372,14 +536,24 @@ func TestTopologyResolverNilErrorScheduleStopsRefresh(t *testing.T) {
 			return resolver.ResolveResult{}, nil, errors.New("stop refreshing")
 		})
 		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, top.close()) }()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer func() {
+			if err := top.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}()
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.Equal(t, 2, calls)
+		if !reflect.DeepEqual(calls, 2) {
+			t.Fatalf("got %#v, want %#v", calls, 2)
+		}
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		require.Equal(t, 2, calls, "a nil schedule also stops discovery on error")
+		if !reflect.DeepEqual(calls, 2) {
+			t.Fatalf("a nil schedule also stops discovery on error: got %#v, want %#v", calls, 2)
+		}
 	})
 }
 
@@ -402,22 +576,38 @@ func TestTopologyResolverTimeoutAndClose(t *testing.T) {
 				})
 				top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
 				if initial {
-					require.ErrorIs(t, err, context.DeadlineExceeded)
-					require.ErrorIs(t, <-resolveErrors, context.DeadlineExceeded)
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("got error %v, want %v", err, context.DeadlineExceeded)
+					}
+					if !errors.Is(<-resolveErrors, context.DeadlineExceeded) {
+						t.Fatalf("got error %v, want %v", <-resolveErrors, context.DeadlineExceeded)
+					}
 					return
 				}
-				require.NoError(t, err)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				time.Sleep(time.Minute)
 				synctest.Wait()
-				require.NoError(t, top.close())
+				if err := top.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				synctest.Wait()
-				require.ErrorIs(t, <-resolveErrors, context.Canceled, "shutdown cancels the active resolve context")
+				if !errors.Is(<-resolveErrors, context.Canceled) {
+					t.Fatalf("shutdown cancels the active resolve context: got error %v, want %v", <-resolveErrors, context.Canceled)
+				}
 				time.Sleep(2 * time.Minute)
 				synctest.Wait()
-				require.Equal(t, 2, calls, "shutdown stops refreshing even when the resolver returns a retry time")
-				require.NoError(t, top.close())
+				if !reflect.DeepEqual(calls, 2) {
+					t.Fatalf("shutdown stops refreshing even when the resolver returns a retry time: got %#v, want %#v", calls, 2)
+				}
+				if err := top.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				_, closedErr := top.allNodes()
-				require.ErrorIs(t, closedErr, ErrClientClosed)
+				if !errors.Is(closedErr, ErrClientClosed) {
+					t.Fatalf("got error %v, want %v", closedErr, ErrClientClosed)
+				}
 			})
 		})
 	}
@@ -432,16 +622,28 @@ func TestTopologyCloseStopsScheduledResolve(t *testing.T) {
 			return resolver.ResolveResult{Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")}}, &next, nil
 		})
 		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, top.close()) }()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer func() {
+			if err := top.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}()
 		synctest.Wait()
-		require.EqualValues(t, 1, calls.Load())
+		if !testEqualValues(calls.Load(), 1) {
+			t.Fatalf("got %#v, want %#v", calls.Load(), 1)
+		}
 
-		require.NoError(t, top.close())
+		if err := top.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		synctest.Wait()
 		time.Sleep(2 * time.Minute)
 		synctest.Wait()
-		require.EqualValues(t, 1, calls.Load(), "shutdown cancels the wait for the next scheduled resolve")
+		if !testEqualValues(calls.Load(), 1) {
+			t.Fatalf("shutdown cancels the wait for the next scheduled resolve: got %#v, want %#v", calls.Load(), 1)
+		}
 	})
 }
 
@@ -460,8 +662,12 @@ func TestTopologyResolverCopiesReturnedSchedule(t *testing.T) {
 			return result, nil, nil
 		})
 		next, err := top.resolve(t.Context())
-		require.NoError(t, err)
-		require.NotNil(t, next)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if next == nil {
+			t.Fatalf("got nil, want non-nil")
+		}
 		// Mutate before starting the loop so this ownership check has no data race.
 		schedule = time.Now().Add(time.Minute)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -469,10 +675,14 @@ func TestTopologyResolverCopiesReturnedSchedule(t *testing.T) {
 		go top.resolverLoop(ctx, next)
 		time.Sleep(2 * time.Minute)
 		synctest.Wait()
-		require.Equal(t, 1, int(calls.Load()), "resolver-owned timestamp changes must not alter the captured schedule")
+		if !reflect.DeepEqual(int(calls.Load()), 1) {
+			t.Fatalf("resolver-owned timestamp changes must not alter the captured schedule: got %#v, want %#v", int(calls.Load()), 1)
+		}
 		time.Sleep(58 * time.Minute)
 		synctest.Wait()
-		require.Equal(t, 2, int(calls.Load()))
+		if !reflect.DeepEqual(int(calls.Load()), 2) {
+			t.Fatalf("got %#v, want %#v", int(calls.Load()), 2)
+		}
 	})
 }
 
@@ -495,24 +705,46 @@ func TestTopologyResolverBackgroundTimeoutAndRetry(t *testing.T) {
 			return resolver.ResolveResult{Generation: 2, Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}}, nil, nil
 		})
 		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
-		require.NoError(t, err)
-		defer func() { require.NoError(t, top.close()) }()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer func() {
+			if err := top.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}()
 		initial := topologyView(top)
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.Equal(t, int32(2), calls.Load())
-		require.Empty(t, timeoutErrors)
+		if !reflect.DeepEqual(calls.Load(), int32(2)) {
+			t.Fatalf("got %#v, want %#v", calls.Load(), int32(2))
+		}
+		if !testIsEmpty(timeoutErrors) {
+			t.Fatalf("got non-empty %#v", timeoutErrors)
+		}
 		time.Sleep(time.Second)
 		synctest.Wait()
-		require.ErrorIs(t, <-timeoutErrors, context.DeadlineExceeded)
-		require.Equal(t, initial, topologyView(top))
+		if !errors.Is(<-timeoutErrors, context.DeadlineExceeded) {
+			t.Fatalf("got error %v, want %v", <-timeoutErrors, context.DeadlineExceeded)
+		}
+		if !reflect.DeepEqual(topologyView(top), initial) {
+			t.Fatalf("got %#v, want %#v", topologyView(top), initial)
+		}
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.Equal(t, int32(3), calls.Load())
+		if !reflect.DeepEqual(calls.Load(), int32(3)) {
+			t.Fatalf("got %#v, want %#v", calls.Load(), int32(3))
+		}
 		view := topologyView(top)
-		require.Len(t, view.addrs, 1, "a successful retry must publish the recovered topology")
-		require.Equal(t, "b:11211", view.addrs[0].Address)
-		require.Equal(t, uint64(2), view.generation)
+		if len(view.addrs) != 1 {
+			t.Fatalf("a successful retry must publish the recovered topology: got len=%d, want %d", len(view.addrs), 1)
+		}
+		if !reflect.DeepEqual(view.addrs[0].Address, "b:11211") {
+			t.Fatalf("got %#v, want %#v", view.addrs[0].Address, "b:11211")
+		}
+		if !reflect.DeepEqual(view.generation, uint64(2)) {
+			t.Fatalf("got %#v, want %#v", view.generation, uint64(2))
+		}
 	})
 }
 
@@ -529,9 +761,15 @@ func TestTopologyResolveAcceptsCachedResultAfterTimeout(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		next, err := top.resolve(ctx)
-		require.NoError(t, err, "a resolver may recover a timeout with its complete cached result")
-		require.NotNil(t, next)
-		require.Equal(t, before, topologyView(top))
+		if err != nil {
+			t.Fatalf("a resolver may recover a timeout with its complete cached result: %v", err)
+		}
+		if next == nil {
+			t.Fatalf("got nil, want non-nil")
+		}
+		if !reflect.DeepEqual(topologyView(top), before) {
+			t.Fatalf("got %#v, want %#v", topologyView(top), before)
+		}
 	})
 }
 
@@ -554,13 +792,21 @@ func TestTopologyCloseRejectsLateResolveSuccess(t *testing.T) {
 			finished <- err
 		}()
 		<-started
-		require.NoError(t, top.close())
+		if err := top.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		finish()
 		err := <-finished
-		require.ErrorIs(t, err, ErrClientClosed, "a late result must not publish after shutdown")
+		if !errors.Is(err, ErrClientClosed) {
+			t.Fatalf("a late result must not publish after shutdown: got error %v, want %v", err, ErrClientClosed)
+		}
 		_, closedErr := top.allNodes()
-		require.ErrorIs(t, closedErr, ErrClientClosed)
-		require.Equal(t, "a:11211", topologyView(top).addrs[0].Address, "a late result must not replace retained fields")
+		if !errors.Is(closedErr, ErrClientClosed) {
+			t.Fatalf("got error %v, want %v", closedErr, ErrClientClosed)
+		}
+		if !reflect.DeepEqual(topologyView(top).addrs[0].Address, "a:11211") {
+			t.Fatalf("a late result must not replace retained fields: got %#v, want %#v", topologyView(top).addrs[0].Address, "a:11211")
+		}
 	})
 }
 
@@ -583,16 +829,30 @@ func TestTopologyResolveGeneration(t *testing.T) {
 				return resolver.ResolveResult{Generation: test.generation, Addrs: []*resolver.Addr{b}}, &next, nil
 			})
 			gotNext, err := top.resolve(t.Context())
-			require.NoError(t, err)
-			require.NotNil(t, gotNext)
-			require.Equal(t, next, *gotNext)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if gotNext == nil {
+				t.Fatalf("got nil, want non-nil")
+			}
+			if !reflect.DeepEqual(*gotNext, next) {
+				t.Fatalf("got %#v, want %#v", *gotNext, next)
+			}
 			if test.generation == 1 {
-				require.Equal(t, before, topologyView(top), "the same generation preserves the published topology")
+				if !reflect.DeepEqual(topologyView(top), before) {
+					t.Fatalf("the same generation preserves the published topology: got %#v, want %#v", topologyView(top), before)
+				}
 			} else {
 				view := topologyView(top)
-				require.Len(t, view.addrs, 1)
-				require.Equal(t, "b:11211", view.addrs[0].Address)
-				require.Equal(t, test.generation, view.generation)
+				if len(view.addrs) != 1 {
+					t.Fatalf("got len=%d, want %d", len(view.addrs), 1)
+				}
+				if !reflect.DeepEqual(view.addrs[0].Address, "b:11211") {
+					t.Fatalf("got %#v, want %#v", view.addrs[0].Address, "b:11211")
+				}
+				if !reflect.DeepEqual(view.generation, test.generation) {
+					t.Fatalf("got %#v, want %#v", view.generation, test.generation)
+				}
 				requireNodeClosed(t, before.nodes[*a])
 			}
 		})
@@ -610,13 +870,23 @@ func TestTopologyOwnsResolverClose(t *testing.T) {
 			}}
 			top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
 			if initialFailure {
-				require.Error(t, err)
+				if err == nil {
+					t.Fatalf("expected error, got nil")
+				}
 			} else {
-				require.NoError(t, err)
-				require.NoError(t, top.close())
-				require.NoError(t, top.close())
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if err := top.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if err := top.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			}
-			require.EqualValues(t, 1, r.closes.Load())
+			if !testEqualValues(r.closes.Load(), 1) {
+				t.Fatalf("got %#v, want %#v", r.closes.Load(), 1)
+			}
 		})
 	}
 }
@@ -631,12 +901,22 @@ func TestTopologyResolvePublishesSuccessfulResultAfterCancellation(t *testing.T)
 		return resolver.ResolveResult{Generation: 2, Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}}, nil, nil
 	})
 	_, err := top.resolve(ctx)
-	require.NoError(t, err, "a resolver's successful result remains publishable after cancellation")
-	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	if err != nil {
+		t.Fatalf("a resolver's successful result remains publishable after cancellation: %v", err)
+	}
+	if err := ctx.Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want %v", err, context.Canceled)
+	}
 	view := topologyView(top)
-	require.Len(t, view.addrs, 1)
-	require.Equal(t, "b:11211", view.addrs[0].Address)
-	require.Equal(t, uint64(2), view.generation)
+	if len(view.addrs) != 1 {
+		t.Fatalf("got len=%d, want %d", len(view.addrs), 1)
+	}
+	if !reflect.DeepEqual(view.addrs[0].Address, "b:11211") {
+		t.Fatalf("got %#v, want %#v", view.addrs[0].Address, "b:11211")
+	}
+	if !reflect.DeepEqual(view.generation, uint64(2)) {
+		t.Fatalf("got %#v, want %#v", view.generation, uint64(2))
+	}
 	requireNodeClosed(t, before.nodes[resolver.Addr{Network: "tcp", Address: "a:11211"}])
 }
 
@@ -673,8 +953,14 @@ func newTestTopology(t *testing.T, addrs []*resolver.Addr, metrics ...*telemetry
 	top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node {
 		return newTestNode(t, addr, 4)
 	}, m)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, top.close()) })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := top.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	return top
 }
 
@@ -726,53 +1012,111 @@ func TestTopologyEmitsDiscoveryMetrics(t *testing.T) {
 			}
 		})
 		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, telemetry.NewConfig(telemetry.WithMeterProvider(meter.Provider())).Metrics())
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, top.close()) })
-		require.NotNil(t, top.metrics)
-		require.Equal(t, []float64{1}, meter.Values("memcached.discovery.resolve.calls"))
-		require.Empty(t, meter.Values("memcached.discovery.resolve.errors"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := top.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+		if top.metrics == nil {
+			t.Fatalf("got nil, want non-nil")
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.calls"), []float64{1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.calls"), []float64{1})
+		}
+		if !testIsEmpty(meter.Values("memcached.discovery.resolve.errors")) {
+			t.Fatalf("got non-empty %#v", meter.Values("memcached.discovery.resolve.errors"))
+		}
 		firstSuccess := float64(time.Now().Unix())
-		require.Equal(t, []float64{firstSuccess}, meter.Values("memcached.discovery.resolve.last_success"))
-		require.Equal(t, []float64{2}, meter.Values("memcached.topology.nodes"))
-		require.Equal(t, []float64{1}, meter.Values("memcached.topology.generation"))
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.last_success"), []float64{firstSuccess}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.last_success"), []float64{firstSuccess})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.topology.nodes"), []float64{2}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.nodes"), []float64{2})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.topology.generation"), []float64{1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.generation"), []float64{1})
+		}
 
 		_, err = top.resolve(t.Context())
-		require.ErrorIs(t, err, failure)
-		require.Equal(t, []float64{1, 1}, meter.Values("memcached.discovery.resolve.calls"))
-		require.Equal(t, []float64{1}, meter.Values("memcached.discovery.resolve.errors"))
-		require.Equal(t, []float64{firstSuccess}, meter.Values("memcached.discovery.resolve.last_success"),
-			"failed discovery must preserve the last successful timestamp")
-		require.Equal(t, []float64{2}, meter.Values("memcached.topology.nodes"),
-			"failed discovery must preserve the current topology")
+		if !errors.Is(err, failure) {
+			t.Fatalf("got error %v, want %v", err, failure)
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.calls"), []float64{1, 1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.calls"), []float64{1, 1})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.errors"), []float64{1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.errors"), []float64{1})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.last_success"), []float64{firstSuccess}) {
+			t.Fatalf("failed discovery must preserve the last successful timestamp: got %#v, want %#v", meter.Values("memcached.discovery.resolve.last_success"), []float64{firstSuccess})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.topology.nodes"), []float64{2}) {
+			t.Fatalf("failed discovery must preserve the current topology: got %#v, want %#v", meter.Values("memcached.topology.nodes"), []float64{2})
+		}
 
 		time.Sleep(time.Second)
 		_, err = top.resolve(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, []float64{1, 1, 1}, meter.Values("memcached.discovery.resolve.calls"))
-		require.Equal(t, []float64{1}, meter.Values("memcached.discovery.resolve.errors"))
-		require.Equal(t, []float64{0.1, 0.1, 0.1}, meter.Values("memcached.discovery.resolve.duration"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.calls"), []float64{1, 1, 1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.calls"), []float64{1, 1, 1})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.errors"), []float64{1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.errors"), []float64{1})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.duration"), []float64{0.1, 0.1, 0.1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.duration"), []float64{0.1, 0.1, 0.1})
+		}
 		successes := meter.Values("memcached.discovery.resolve.last_success")
-		require.Len(t, successes, 2)
-		require.Equal(t, firstSuccess, successes[0])
-		require.Greater(t, successes[1], firstSuccess)
-		require.Equal(t, []float64{2, 3}, meter.Values("memcached.topology.nodes"))
-		require.Equal(t, []float64{1, 2}, meter.Values("memcached.topology.generation"))
+		if len(successes) != 2 {
+			t.Fatalf("got len=%d, want %d", len(successes), 2)
+		}
+		if !reflect.DeepEqual(successes[0], firstSuccess) {
+			t.Fatalf("got %#v, want %#v", successes[0], firstSuccess)
+		}
+		if !(successes[1] > firstSuccess) {
+			t.Fatalf("got %v <= %v", successes[1], firstSuccess)
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.topology.nodes"), []float64{2, 3}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.nodes"), []float64{2, 3})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.topology.generation"), []float64{1, 2}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.generation"), []float64{1, 2})
+		}
 
 		beforeClose := meter.Measurements()
-		require.NoError(t, top.close())
-		require.NoError(t, top.close())
-		require.Equal(t, beforeClose, meter.Measurements(), "close must not publish topology measurements")
+		if err := top.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := top.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(meter.Measurements(), beforeClose) {
+			t.Fatalf("close must not publish topology measurements: got %#v, want %#v", meter.Measurements(), beforeClose)
+		}
 
 		var clientID string
 		for _, point := range meter.Measurements() {
-			require.Equal(t, 1, point.Attributes.Len(), "discovery attributes must not expose the target or topology")
+			if !reflect.DeepEqual(point.Attributes.Len(), 1) {
+				t.Fatalf("discovery attributes must not expose the target or topology: got %#v, want %#v", point.Attributes.Len(), 1)
+			}
 			id, ok := point.Attributes.Value("memcached.client.id")
-			require.True(t, ok)
-			require.NotEmpty(t, id.AsString())
+			if !ok {
+				t.Fatalf("got false, want true")
+			}
+			if id.AsString() == "" {
+				t.Fatalf("got empty client id")
+			}
 			if clientID == "" {
 				clientID = id.AsString()
 			}
-			require.Equal(t, clientID, id.AsString())
+			if !reflect.DeepEqual(id.AsString(), clientID) {
+				t.Fatalf("got %#v, want %#v", id.AsString(), clientID)
+			}
 		}
 	})
 }
@@ -793,20 +1137,37 @@ func TestTopologyUnchangedGenerationOnlyUpdatesDiscoveryMetrics(t *testing.T) {
 			}}, nil, nil
 		})
 		firstSuccess := meter.Values("memcached.discovery.resolve.last_success")
-		require.Len(t, firstSuccess, 1)
+		if len(firstSuccess) != 1 {
+			t.Fatalf("got len=%d, want %d", len(firstSuccess), 1)
+		}
 
 		time.Sleep(time.Second)
 		_, err := top.resolve(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, []float64{1, 1}, meter.Values("memcached.discovery.resolve.calls"))
-		require.Empty(t, meter.Values("memcached.discovery.resolve.errors"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.calls"), []float64{1, 1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.calls"), []float64{1, 1})
+		}
+		if !testIsEmpty(meter.Values("memcached.discovery.resolve.errors")) {
+			t.Fatalf("got non-empty %#v", meter.Values("memcached.discovery.resolve.errors"))
+		}
 		successes := meter.Values("memcached.discovery.resolve.last_success")
-		require.Len(t, successes, 2)
-		require.Equal(t, firstSuccess[0], successes[0])
-		require.Greater(t, successes[1], successes[0], "unchanged topology still counts as successful discovery")
-		require.Equal(t, []float64{1}, meter.Values("memcached.topology.generation"),
-			"an unchanged source generation must not emit another topology measurement")
-		require.Equal(t, []float64{2}, meter.Values("memcached.topology.nodes"))
+		if len(successes) != 2 {
+			t.Fatalf("got len=%d, want %d", len(successes), 2)
+		}
+		if !reflect.DeepEqual(successes[0], firstSuccess[0]) {
+			t.Fatalf("got %#v, want %#v", successes[0], firstSuccess[0])
+		}
+		if !(successes[1] > successes[0]) {
+			t.Fatalf("unchanged topology still counts as successful discovery: got %v <= %v", successes[1], successes[0])
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.topology.generation"), []float64{1}) {
+			t.Fatalf("an unchanged source generation must not emit another topology measurement: got %#v, want %#v", meter.Values("memcached.topology.generation"), []float64{1})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.topology.nodes"), []float64{2}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.nodes"), []float64{2})
+		}
 	})
 }
 
@@ -814,10 +1175,15 @@ func TestTopologySourceGenerationChangeUpdatesGauge(t *testing.T) {
 	meter := &testutil.CaptureMeter{}
 	addrs := []*resolver.Addr{resolver.NewAddr("tcp", "a.example:11211")}
 	top := newTestTopology(t, addrs, telemetry.NewConfig(telemetry.WithMeterProvider(meter.Provider())).Metrics())
-	require.NoError(t, top.apply(t.Context(), resolver.ResolveResult{Generation: 2, Addrs: addrs}))
-	require.Equal(t, []float64{1, 2}, meter.Values("memcached.topology.generation"),
-		"source generation changes must be observable without replacing nodes")
-	require.Equal(t, []float64{1, 1}, meter.Values("memcached.topology.nodes"))
+	if err := top.apply(t.Context(), resolver.ResolveResult{Generation: 2, Addrs: addrs}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(meter.Values("memcached.topology.generation"), []float64{1, 2}) {
+		t.Fatalf("source generation changes must be observable without replacing nodes: got %#v, want %#v", meter.Values("memcached.topology.generation"), []float64{1, 2})
+	}
+	if !reflect.DeepEqual(meter.Values("memcached.topology.nodes"), []float64{1, 1}) {
+		t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.nodes"), []float64{1, 1})
+	}
 }
 
 func TestTopologyMetricsDoNotBlockMembershipOperations(t *testing.T) {
@@ -833,7 +1199,9 @@ func TestTopologyMetricsDoNotBlockMembershipOperations(t *testing.T) {
 			raw.onClose = func() { close(idleClosed) }
 			removed.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 			_, release, err := getTestNodeConn(t.Context(), removed)
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			release()
 
 			finish := sync.OnceFunc(func() { close(meter.proceed) })
@@ -875,28 +1243,40 @@ func TestTopologyMetricsDoNotBlockMembershipOperations(t *testing.T) {
 			completedBeforeMetric := false
 			select {
 			case err := <-completed:
-				require.NoError(t, err)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				completedBeforeMetric = true
 			case <-time.After(2 * time.Second):
 			}
 			finish()
 			select {
 			case err := <-updated:
-				require.NoError(t, err)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			case <-time.After(2 * time.Second):
 				t.Fatal("topology update did not finish after metric recording resumed")
 			}
 			if !completedBeforeMetric {
 				select {
 				case err := <-completed:
-					require.NoError(t, err)
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 				case <-time.After(2 * time.Second):
 					t.Fatalf("%s did not finish after metric recording resumed", operation)
 				}
 			}
-			require.True(t, completedBeforeMetric, "%s must proceed while topology metric recording is blocked", operation)
-			require.Equal(t, []float64{2, 1}, meter.Values("memcached.topology.nodes"))
-			require.Equal(t, []float64{1, 2}, meter.Values("memcached.topology.generation"))
+			if !completedBeforeMetric {
+				t.Fatalf("%s must proceed while topology metric recording is blocked", operation)
+			}
+			if !reflect.DeepEqual(meter.Values("memcached.topology.nodes"), []float64{2, 1}) {
+				t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.nodes"), []float64{2, 1})
+			}
+			if !reflect.DeepEqual(meter.Values("memcached.topology.generation"), []float64{1, 2}) {
+				t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.generation"), []float64{1, 2})
+			}
 		})
 	}
 }

@@ -2,12 +2,11 @@ package memcached
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	memcodec "github.com/yeqown/memcached/codec"
 )
@@ -55,7 +54,9 @@ func Test_parseFlags(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			item := &MetaItem{}
 			parseFlags(bytes.Fields([]byte(tt.line)), tt.startPos, item)
-			assert.Equal(t, tt.want, *item)
+			if !reflect.DeepEqual(*item, tt.want) {
+				t.Errorf("got %#v, want %#v", *item, tt.want)
+			}
 		})
 	}
 }
@@ -105,11 +106,17 @@ func Test_parseMetaItem(t *testing.T) {
 			item := &MetaItem{}
 			err := parseMetaItem(tt.lines, item, tt.noReply, memcodec.Noop)
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, *item)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(*item, tt.want) {
+				t.Errorf("got %#v, want %#v", *item, tt.want)
+			}
 		})
 	}
 }
@@ -118,9 +125,11 @@ func Test_parseMetaItemCodec(t *testing.T) {
 	src := []byte("hello hello hello hello hello hello")
 	codec := mustCompressCodec(t, memcodec.CompressionAlgorithmDeflate, 1, 6)
 	compressed, flags, err := codec.Encode([]byte("foo"), src, 0x12)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	lines := [][]byte{
-		[]byte(fmt.Sprintf("VA %d f%d c29 O789\r\n", len(compressed), flags)),
+		fmt.Appendf(nil, "VA %d f%d c29 O789\r\n", len(compressed), flags),
 		append(append([]byte(nil), compressed...), '\r', '\n'),
 	}
 
@@ -135,11 +144,18 @@ func Test_parseMetaItemCodec(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			item := &MetaItem{Key: []byte("foo")}
-			require.NoError(t, parseMetaItem(lines, item, false, tt.codec))
-			assert.Equal(t, &MetaItem{
+			if err := parseMetaItem(lines, item, false, tt.codec); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(item, &MetaItem{
 				Key: []byte("foo"), Value: tt.value, Flags: tt.flags,
 				Size: uint64(len(compressed)), CAS: 29, Opaque: 789,
-			}, item)
+			}) {
+				t.Errorf("got %#v, want %#v", item, &MetaItem{
+					Key: []byte("foo"), Value: tt.value, Flags: tt.flags,
+					Size: uint64(len(compressed)), CAS: 29, Opaque: 789,
+				})
+			}
 		})
 	}
 }
@@ -179,9 +195,15 @@ func Test_buildMetaArithmeticCommand(t *testing.T) {
 			req, resp := buildMetaArithmeticCommand([]byte("foo"), 64, &tt.flags)
 			defer releaseReqAndResp(req, resp)
 
-			assert.Equal(t, tt.wantRaw, string(req.raw))
-			assert.Equal(t, tt.indicator, resp.endIndicator)
-			assert.Equal(t, tt.lines, resp.limitedLines)
+			if !reflect.DeepEqual(string(req.raw), tt.wantRaw) {
+				t.Errorf("got %#v, want %#v", string(req.raw), tt.wantRaw)
+			}
+			if !reflect.DeepEqual(resp.endIndicator, tt.indicator) {
+				t.Errorf("got %#v, want %#v", resp.endIndicator, tt.indicator)
+			}
+			if !reflect.DeepEqual(resp.limitedLines, tt.lines) {
+				t.Errorf("got %#v, want %#v", resp.limitedLines, tt.lines)
+			}
 		})
 	}
 }
@@ -227,10 +249,18 @@ func Test_buildMetaGetCommand(t *testing.T) {
 			req, resp := buildMetaGetCommand([]byte("foo"), &tt.flags)
 			defer releaseReqAndResp(req, resp)
 
-			assert.Equal(t, tt.wantRaw, string(req.raw))
-			assert.Equal(t, []byte(tt.wantKey), req.key)
-			assert.Equal(t, tt.indicator, resp.endIndicator)
-			assert.Equal(t, tt.lines, resp.limitedLines)
+			if !reflect.DeepEqual(string(req.raw), tt.wantRaw) {
+				t.Errorf("got %#v, want %#v", string(req.raw), tt.wantRaw)
+			}
+			if !reflect.DeepEqual(req.key, []byte(tt.wantKey)) {
+				t.Errorf("got %#v, want %#v", req.key, []byte(tt.wantKey))
+			}
+			if !reflect.DeepEqual(resp.endIndicator, tt.indicator) {
+				t.Errorf("got %#v, want %#v", resp.endIndicator, tt.indicator)
+			}
+			if !reflect.DeepEqual(resp.limitedLines, tt.lines) {
+				t.Errorf("got %#v, want %#v", resp.limitedLines, tt.lines)
+			}
 		})
 	}
 }
@@ -298,11 +328,19 @@ func Test_buildMetaSetCommand(t *testing.T) {
 			codec := &metaSetOperationCodec{}
 			req, resp, err := buildMetaSetCommand([]byte("foo"), []byte("bar"), &tt.flags, codec)
 			defer releaseReqAndResp(req, resp)
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 
-			assert.Equal(t, tt.wantRaw, string(req.raw))
-			assert.Equal(t, tt.wantOperation, codec.operation)
-			assert.Equal(t, tt.indicator, resp.endIndicator)
+			if !reflect.DeepEqual(string(req.raw), tt.wantRaw) {
+				t.Errorf("got %#v, want %#v", string(req.raw), tt.wantRaw)
+			}
+			if !reflect.DeepEqual(codec.operation, tt.wantOperation) {
+				t.Errorf("got %#v, want %#v", codec.operation, tt.wantOperation)
+			}
+			if !reflect.DeepEqual(resp.endIndicator, tt.indicator) {
+				t.Errorf("got %#v, want %#v", resp.endIndicator, tt.indicator)
+			}
 		})
 	}
 }
@@ -332,8 +370,12 @@ func Test_buildMetaDeleteCommand(t *testing.T) {
 			req, resp := buildMetaDeleteCommand([]byte("foo"), &tt.flags)
 			defer releaseReqAndResp(req, resp)
 
-			assert.Equal(t, tt.wantRaw, string(req.raw))
-			assert.Equal(t, tt.indicator, resp.endIndicator)
+			if !reflect.DeepEqual(string(req.raw), tt.wantRaw) {
+				t.Errorf("got %#v, want %#v", string(req.raw), tt.wantRaw)
+			}
+			if !reflect.DeepEqual(resp.endIndicator, tt.indicator) {
+				t.Errorf("got %#v, want %#v", resp.endIndicator, tt.indicator)
+			}
 		})
 	}
 }
@@ -351,9 +393,15 @@ func Test_buildMetaDebugCommand(t *testing.T) {
 			req, resp := buildMetaDebugCommand([]byte("foo"), &tt.flags)
 			defer releaseReqAndResp(req, resp)
 
-			assert.Equal(t, tt.wantRaw, string(req.raw))
-			assert.Equal(t, endIndicatorLimitedLines, resp.endIndicator)
-			assert.Equal(t, uint8(1), resp.limitedLines)
+			if !reflect.DeepEqual(string(req.raw), tt.wantRaw) {
+				t.Errorf("got %#v, want %#v", string(req.raw), tt.wantRaw)
+			}
+			if !reflect.DeepEqual(resp.endIndicator, endIndicatorLimitedLines) {
+				t.Errorf("got %#v, want %#v", resp.endIndicator, endIndicatorLimitedLines)
+			}
+			if !reflect.DeepEqual(resp.limitedLines, uint8(1)) {
+				t.Errorf("got %#v, want %#v", resp.limitedLines, uint8(1))
+			}
 		})
 	}
 }
@@ -383,11 +431,17 @@ func Test_parseMetaItemDebug(t *testing.T) {
 			item := &MetaItemDebug{}
 			err := parseMetaItemDebug(tt.lines, item)
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, *item)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(*item, tt.want) {
+				t.Errorf("got %#v, want %#v", *item, tt.want)
+			}
 		})
 	}
 }
@@ -400,7 +454,7 @@ func BenchmarkParseMetaItem_HD(b *testing.B) {
 	item := &MetaItem{}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		*item = MetaItem{}
 		if err := parseMetaItem(lines, item, false, memcodec.Noop); err != nil {
 			b.Fatal(err)
@@ -416,7 +470,7 @@ func BenchmarkParseMetaItem_VA(b *testing.B) {
 	item := &MetaItem{}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		*item = MetaItem{}
 		if err := parseMetaItem(lines, item, false, memcodec.Noop); err != nil {
 			b.Fatal(err)

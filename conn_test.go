@@ -4,16 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/stretchr/testify/require"
 
 	"github.com/yeqown/memcached/resolver"
 )
@@ -26,8 +26,14 @@ func TestNewConnContext(t *testing.T) {
 				address = filepath.Join(t.TempDir(), "memcached.sock")
 			}
 			listener, err := net.Listen(network, address)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, listener.Close()) })
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := listener.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			done := make(chan error, 1)
 			go func() {
 				raw, err := listener.Accept()
@@ -55,24 +61,52 @@ func TestNewConnContext(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			cn, err := newConnContext(ctx, resolver.NewAddr(network, listener.Addr().String()), time.Second)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, cn.Close()) })
-			require.NoError(t, cn.setReadDeadline(time.Now().Add(time.Second)))
-			require.NoError(t, cn.setWriteDeadline(time.Now().Add(time.Second)))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := cn.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
+			if err := cn.setReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if err := cn.setWriteDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			_, err = cn.Write([]byte("version\r\n"))
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			line, err := cn.readLine('\n')
-			require.NoError(t, err)
-			require.Equal(t, "VERSION test\r\n", string(line))
-			require.NoError(t, <-done)
-			require.NoError(t, cn.Close())
-			require.NoError(t, cn.Close(), "closing a connection is idempotent")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(string(line), "VERSION test\r\n") {
+				t.Fatalf("got %#v, want %#v", string(line), "VERSION test\r\n")
+			}
+			if <-done != nil {
+				t.Fatalf("unexpected error: %v", <-done)
+			}
+			if err := cn.Close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if err := cn.Close(); err != nil {
+				t.Fatalf("closing a connection is idempotent: %v", err)
+			}
 			_, err = cn.Read(make([]byte, 1))
-			require.Error(t, err)
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
 			_, err = cn.Write([]byte("version\r\n"))
-			require.Error(t, err)
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
 			_, err = cn.readLine('\n')
-			require.Error(t, err)
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
 		})
 	}
 }
@@ -81,15 +115,27 @@ func TestNewConnContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	cn, err := newConnContext(ctx, resolver.NewAddr("tcp", "127.0.0.1:11211"), time.Second)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Nil(t, cn)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want %v", err, context.Canceled)
+	}
+	if cn != nil {
+		t.Fatalf("got %#v, want nil", cn)
+	}
 }
 
 func TestNewConnContextUDP(t *testing.T) {
 	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, listener.Close()) })
-	require.NoError(t, listener.SetDeadline(time.Now().Add(time.Second)))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	if err := listener.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	done := make(chan error, 1)
 	go func() {
 		buffer := make([]byte, 64)
@@ -106,15 +152,31 @@ func TestNewConnContextUDP(t *testing.T) {
 		done <- err
 	}()
 	cn, err := newConnContext(t.Context(), resolver.NewAddr("udp", listener.LocalAddr().String()), time.Second)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, cn.Close()) })
-	require.NoError(t, cn.setReadDeadline(time.Now().Add(time.Second)))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := cn.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	if err := cn.setReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	_, err = cn.Write([]byte("version\r\n"))
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	line, err := cn.readLine('\n')
-	require.NoError(t, err)
-	require.Equal(t, "VERSION test\r\n", string(line))
-	require.NoError(t, <-done)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(string(line), "VERSION test\r\n") {
+		t.Fatalf("got %#v, want %#v", string(line), "VERSION test\r\n")
+	}
+	if <-done != nil {
+		t.Fatalf("unexpected error: %v", <-done)
+	}
 }
 
 func TestConnAgeBoundaries(t *testing.T) {
@@ -133,8 +195,12 @@ func TestConnAgeBoundaries(t *testing.T) {
 			{name: "after creation", since: created.Add(time.Nanosecond), expired: true},
 		} {
 			age, expired := cn.expired(test.since)
-			require.Equal(t, 2*time.Second, age, test.name)
-			require.Equal(t, test.expired, expired, test.name)
+			if !reflect.DeepEqual(age, 2*time.Second) {
+				t.Fatalf("%s", test.name)
+			}
+			if !reflect.DeepEqual(expired, test.expired) {
+				t.Fatalf("%s", test.name)
+			}
 		}
 	})
 }
@@ -155,8 +221,12 @@ func TestConnIdleBoundaries(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			remaining, idle := cn.idle(test.since)
-			require.Equal(t, test.remaining, remaining)
-			require.Equal(t, test.idle, idle)
+			if !reflect.DeepEqual(remaining, test.remaining) {
+				t.Fatalf("got %#v, want %#v", remaining, test.remaining)
+			}
+			if !reflect.DeepEqual(idle, test.idle) {
+				t.Fatalf("got %#v, want %#v", idle, test.idle)
+			}
 		})
 	}
 }

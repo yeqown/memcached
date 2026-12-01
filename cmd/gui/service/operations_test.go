@@ -4,8 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-
 	memcached "github.com/yeqown/memcached"
 )
 
@@ -44,14 +42,24 @@ func TestOperationServiceNormalizeMemcachedKey(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := normalizeMemcachedKey(tt.input)
 			if tt.expectErr != "" {
-				require.Error(t, err)
-				require.Equal(t, tt.expectErr, err.Error())
-				require.Empty(t, got)
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				if err.Error() != tt.expectErr {
+					t.Fatalf("got error %q, want %q", err.Error(), tt.expectErr)
+				}
+				if got != "" {
+					t.Fatalf("got %q, want empty", got)
+				}
 				return
 			}
 
-			require.NoError(t, err)
-			require.Equal(t, tt.expected, got)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.expected {
+				t.Fatalf("got %q, want %q", got, tt.expected)
+			}
 		})
 	}
 }
@@ -62,8 +70,12 @@ func TestOperationServiceGetTrimsKeyBeforeMetaGet(t *testing.T) {
 	svc := NewOperationService(conn)
 
 	result := svc.Get("  sample-key  ")
-	require.True(t, result.Success)
-	require.Equal(t, "sample-key", fakeClient.metaGetKey)
+	if !result.Success {
+		t.Fatalf("got success=%v, want true", result.Success)
+	}
+	if fakeClient.metaGetKey != "sample-key" {
+		t.Fatalf("got key %q, want %q", fakeClient.metaGetKey, "sample-key")
+	}
 }
 
 func TestOperationServiceGetRejectsWhitespaceKey(t *testing.T) {
@@ -72,7 +84,13 @@ func TestOperationServiceGetRejectsWhitespaceKey(t *testing.T) {
 	svc := NewOperationService(conn)
 
 	result := svc.Get("l: conf:game:101")
-	require.False(t, result.Success)
-	require.Equal(t, "key cannot contain whitespace", result.Error)
-	require.False(t, fakeClient.metaGetCalled)
+	if result.Success {
+		t.Fatalf("got success=%v, want false", result.Success)
+	}
+	if result.Error != "key cannot contain whitespace" {
+		t.Fatalf("got error %q, want %q", result.Error, "key cannot contain whitespace")
+	}
+	if fakeClient.metaGetCalled {
+		t.Fatal("MetaGet should not have been called")
+	}
 }

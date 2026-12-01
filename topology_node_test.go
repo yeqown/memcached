@@ -2,12 +2,12 @@ package memcached
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/stretchr/testify/require"
 
 	"github.com/yeqown/memcached/resolver"
 )
@@ -22,7 +22,9 @@ func TestNodeBorrowAllocationBudget(t *testing.T) {
 		}
 		borrowed.release()
 	})
-	require.LessOrEqual(t, allocs, float64(1), "borrowing must only allocate the single-use release handle")
+	if !(allocs <= float64(1)) {
+		t.Fatalf("borrowing must only allocate the single-use release handle: got %v > %v", allocs, float64(1))
+	}
 }
 
 func TestNodeConcurrentReleaseWaitsForCleanup(t *testing.T) {
@@ -37,8 +39,12 @@ func TestNodeConcurrentReleaseWaitsForCleanup(t *testing.T) {
 	}
 	n.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 	_, releaseFn, err := getTestNodeConn(t.Context(), n)
-	require.NoError(t, err)
-	require.NoError(t, n.close())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := n.close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	returned := make(chan struct{}, 2)
 	go func() { releaseFn(); returned <- struct{}{} }()
@@ -68,11 +74,19 @@ func TestNodeConcurrentReleaseWaitsForCleanup(t *testing.T) {
 			t.Fatal("release did not finish after allowing cleanup")
 		}
 	}
-	require.False(t, returnedEarly, "concurrent release calls must wait for cleanup to finish")
+	if returnedEarly {
+		t.Fatalf("concurrent release calls must wait for cleanup to finish")
+	}
 	releaseFn()
-	require.EqualValues(t, 1, raw.closes.Load())
-	require.Equal(t, nodeClosed, n.status())
-	require.Zero(t, n.pool.stats().TotalConns)
+	if !testEqualValues(raw.closes.Load(), 1) {
+		t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+	}
+	if !reflect.DeepEqual(n.status(), nodeClosed) {
+		t.Fatalf("got %#v, want %#v", n.status(), nodeClosed)
+	}
+	if !testIsZero(n.pool.stats().TotalConns) {
+		t.Fatalf("got non-zero %#v", n.pool.stats().TotalConns)
+	}
 }
 
 func TestNodeReleaseDoesNotRepeatPanic(t *testing.T) {
@@ -82,13 +96,34 @@ func TestNodeReleaseDoesNotRepeatPanic(t *testing.T) {
 	raw.onClose = func() { panic(failure) }
 	n.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 	_, releaseFn, err := getTestNodeConn(t.Context(), n)
-	require.NoError(t, err)
-	require.NoError(t, n.close())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := n.close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	// The deliberately panicking Close prevents the pool from releasing its slot.
 	defer n.pool.releaseSlot()
-	require.PanicsWithValue(t, failure, releaseFn)
-	require.NotPanics(t, releaseFn, "a completed release must not repeat an earlier panic")
-	require.EqualValues(t, 1, raw.closes.Load(), "a panicking cleanup must not be retried")
+	func() {
+		defer func() {
+			r := recover()
+			if r != failure {
+				t.Fatalf("got panic %#v, want %#v", r, failure)
+			}
+		}()
+		releaseFn()
+	}()
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("a completed release must not repeat an earlier panic")
+			}
+		}()
+		releaseFn()
+	}()
+	if !testEqualValues(raw.closes.Load(), 1) {
+		t.Fatalf("a panicking cleanup must not be retried: got %#v, want %#v", raw.closes.Load(), 1)
+	}
 }
 
 func TestNodeCloseRejectsWaitingBorrow(t *testing.T) {
@@ -99,7 +134,9 @@ func TestNodeCloseRejectsWaitingBorrow(t *testing.T) {
 		raw := newTestConn()
 		n.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 		_, releaseOwner, err := getTestNodeConn(t.Context(), n)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		defer releaseOwner()
 		result := make(chan poolGetResult, 1)
 		go func() {
@@ -110,16 +147,32 @@ func TestNodeCloseRejectsWaitingBorrow(t *testing.T) {
 			result <- poolGetResult{cn, err}
 		}()
 		synctest.Wait()
-		require.Empty(t, result)
-		require.NoError(t, n.close())
+		if !testIsEmpty(result) {
+			t.Fatalf("got non-empty %#v", result)
+		}
+		if err := n.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		got := <-result
-		require.Error(t, got.err)
-		require.Nil(t, got.cn)
-		require.Equal(t, nodeDraining, n.status())
-		require.Zero(t, raw.closes.Load())
+		if got.err == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if got.cn != nil {
+			t.Fatalf("got %#v, want nil", got.cn)
+		}
+		if !reflect.DeepEqual(n.status(), nodeDraining) {
+			t.Fatalf("got %#v, want %#v", n.status(), nodeDraining)
+		}
+		if !testIsZero(raw.closes.Load()) {
+			t.Fatalf("got non-zero %#v", raw.closes.Load())
+		}
 		releaseOwner()
-		require.Equal(t, nodeClosed, n.status())
-		require.EqualValues(t, 1, raw.closes.Load())
+		if !reflect.DeepEqual(n.status(), nodeClosed) {
+			t.Fatalf("got %#v, want %#v", n.status(), nodeClosed)
+		}
+		if !testEqualValues(raw.closes.Load(), 1) {
+			t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+		}
 	})
 }
 
@@ -144,14 +197,26 @@ func TestNodeCloseRejectsDialingBorrow(t *testing.T) {
 			result <- poolGetResult{cn, err}
 		}()
 		<-started
-		require.NoError(t, n.close())
-		require.Equal(t, nodeDraining, n.status(), "dial reservation keeps draining incomplete")
+		if err := n.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(n.status(), nodeDraining) {
+			t.Fatalf("dial reservation keeps draining incomplete: got %#v, want %#v", n.status(), nodeDraining)
+		}
 		close(proceed)
 		got := <-result
-		require.Error(t, got.err)
-		require.Nil(t, got.cn)
-		require.EqualValues(t, 1, raw.closes.Load())
-		require.Equal(t, nodeClosed, n.status())
+		if got.err == nil {
+			t.Fatalf("expected error, got nil")
+		}
+		if got.cn != nil {
+			t.Fatalf("got %#v, want nil", got.cn)
+		}
+		if !testEqualValues(raw.closes.Load(), 1) {
+			t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+		}
+		if !reflect.DeepEqual(n.status(), nodeClosed) {
+			t.Fatalf("got %#v, want %#v", n.status(), nodeClosed)
+		}
 	})
 }
 
@@ -169,14 +234,28 @@ func TestNodeConfirmsAvailabilityAfterPoolBorrow(t *testing.T) {
 	if releaseFn != nil {
 		releaseFn()
 	}
-	require.ErrorIs(t, err, ErrInstanceAbnormal)
-	require.Nil(t, cn)
-	require.Nil(t, releaseFn)
-	require.Equal(t, 1, n.pool.stats().IdleConns, "rejected connection must be returned")
+	if !errors.Is(err, ErrInstanceAbnormal) {
+		t.Fatalf("got error %v, want %v", err, ErrInstanceAbnormal)
+	}
+	if cn != nil {
+		t.Fatalf("got %#v, want nil", cn)
+	}
+	if releaseFn != nil {
+		t.Fatal("got non-nil releaseFn, want nil")
+	}
+	if !reflect.DeepEqual(n.pool.stats().IdleConns, 1) {
+		t.Fatalf("rejected connection must be returned: got %#v, want %#v", n.pool.stats().IdleConns, 1)
+	}
 	// Complete the pool shutdown after manually marking the node as draining.
-	require.NoError(t, n.pool.close())
-	require.EqualValues(t, 1, raw.closes.Load())
-	require.Equal(t, nodeClosed, n.status())
+	if err := n.pool.close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !testEqualValues(raw.closes.Load(), 1) {
+		t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+	}
+	if !reflect.DeepEqual(n.status(), nodeClosed) {
+		t.Fatalf("got %#v, want %#v", n.status(), nodeClosed)
+	}
 }
 
 func getTestNodeConn(ctx context.Context, n *node) (memcachedConn, func(), error) {
@@ -191,13 +270,18 @@ func newTestNode(t *testing.T, addr *resolver.Addr, maxConns int) *node {
 	t.Helper()
 	n := &node{addr: addr.Clone()}
 	n.pool = newConnPool(maxConns, maxConns, 0, 0, createTestConn)
-	t.Cleanup(func() { require.NoError(t, n.close()) })
+	t.Cleanup(func() {
+		if err := n.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	return n
 }
 
 func requireNodeClosed(t *testing.T, n *node) {
 	t.Helper()
-	require.Eventually(t, func() bool { return n.status() == nodeClosed }, time.Second, time.Millisecond,
-		"node must finish asynchronous connection cleanup")
+	if !testWaitUntil(time.Second, time.Millisecond, func() bool { return n.status() == nodeClosed }) {
+		t.Fatalf("node must finish asynchronous connection cleanup")
+	}
 	requirePoolClosed(t, n.pool)
 }

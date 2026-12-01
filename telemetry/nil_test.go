@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/yeqown/memcached/telemetry"
 )
 
@@ -14,8 +12,12 @@ func TestNilTelemetry(t *testing.T) {
 	ctx := t.Context()
 	var tracer *telemetry.Tracer
 	got, span := tracer.Start(ctx, "get", "cache.example:11211", "tcp", "key")
-	require.Same(t, ctx, got)
-	require.Nil(t, span)
+	if got != ctx {
+		t.Fatalf("got context %v, want %v", got, ctx)
+	}
+	if span != nil {
+		t.Fatalf("got span %v, want nil", span)
+	}
 	tracer.SetServer(span, "cache.example:11211", "tcp")
 
 	failure := errors.New("request failed")

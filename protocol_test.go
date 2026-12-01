@@ -1,14 +1,13 @@
 package memcached
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	memcodec "github.com/yeqown/memcached/codec"
 )
@@ -90,12 +89,20 @@ func Test_parseValueItems(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := parseValueItems(tt.lines, tt.withoutEndLine, tt.withCAS, memcodec.Noop)
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
-				assert.Nil(t, got)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
+				if got != nil {
+					t.Errorf("got %#v, want nil", got)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %#v, want %#v", got, tt.want)
+			}
 		})
 	}
 }
@@ -104,9 +111,11 @@ func Test_parseValueItemsCodec(t *testing.T) {
 	src := []byte("hello hello hello hello hello hello")
 	codec := mustCompressCodec(t, memcodec.CompressionAlgorithmDeflate, 1, 6)
 	compressed, flags, err := codec.Encode([]byte("key"), src, 0x12)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	lines := [][]byte{
-		[]byte(fmt.Sprintf("VALUE key %d %d\r\n", flags, len(compressed))),
+		fmt.Appendf(nil, "VALUE key %d %d\r\n", flags, len(compressed)),
 		append(append([]byte(nil), compressed...), '\r', '\n'),
 		[]byte("END\r\n"),
 	}
@@ -122,9 +131,15 @@ func Test_parseValueItemsCodec(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			items, err := parseValueItems(lines, false, false, tt.codec)
-			require.NoError(t, err)
-			require.Len(t, items, 1)
-			assert.Equal(t, &Item{Key: "key", Value: tt.value, Flags: tt.flags}, items[0])
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(items) != 1 {
+				t.Fatalf("got len=%d, want %d", len(items), 1)
+			}
+			if !reflect.DeepEqual(items[0], &Item{Key: "key", Value: tt.value, Flags: tt.flags}) {
+				t.Errorf("got %#v, want %#v", items[0], &Item{Key: "key", Value: tt.value, Flags: tt.flags})
+			}
 		})
 	}
 }
@@ -150,12 +165,24 @@ func Test_buildRetrievalCommands(t *testing.T) {
 			}
 			defer releaseReqAndResp(req, resp)
 
-			assert.Equal(t, tt.wantRaw, string(req.raw))
-			assert.Equal(t, tt.command, string(req.cmd))
-			assert.Equal(t, []byte("key1"), req.key)
-			assert.Equal(t, endIndicatorSpecificEndLine, resp.endIndicator)
-			assert.Equal(t, []byte("END\r\n"), resp.specEndLine)
-			assert.Empty(t, resp.rawLines)
+			if !reflect.DeepEqual(string(req.raw), tt.wantRaw) {
+				t.Errorf("got %#v, want %#v", string(req.raw), tt.wantRaw)
+			}
+			if !reflect.DeepEqual(string(req.cmd), tt.command) {
+				t.Errorf("got %#v, want %#v", string(req.cmd), tt.command)
+			}
+			if !reflect.DeepEqual(req.key, []byte("key1")) {
+				t.Errorf("got %#v, want %#v", req.key, []byte("key1"))
+			}
+			if !reflect.DeepEqual(resp.endIndicator, endIndicatorSpecificEndLine) {
+				t.Errorf("got %#v, want %#v", resp.endIndicator, endIndicatorSpecificEndLine)
+			}
+			if !reflect.DeepEqual(resp.specEndLine, []byte("END\r\n")) {
+				t.Errorf("got %#v, want %#v", resp.specEndLine, []byte("END\r\n"))
+			}
+			if !testIsEmpty(resp.rawLines) {
+				t.Errorf("got non-empty %#v", resp.rawLines)
+			}
 		})
 	}
 }
@@ -179,11 +206,17 @@ func Test_parseUintFromBytes(t *testing.T) {
 		t.Run(fmt.Sprintf("%q", tt.raw), func(t *testing.T) {
 			got, err := parseUintFromBytes([]byte(tt.raw))
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %#v, want %#v", got, tt.want)
+			}
 		})
 	}
 }
@@ -199,8 +232,12 @@ func Test_parseUintFromBytesWidth32(t *testing.T) {
 	} {
 		t.Run(tt.raw, func(t *testing.T) {
 			got, err := parseUintFromBytesWidth([]byte(tt.raw), 32)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %#v, want %#v", got, tt.want)
+			}
 		})
 	}
 }
@@ -226,11 +263,17 @@ func Test_parseIntFromBytes(t *testing.T) {
 		t.Run(fmt.Sprintf("%q", tt.raw), func(t *testing.T) {
 			got, err := parseIntFromBytes([]byte(tt.raw))
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %#v, want %#v", got, tt.want)
+			}
 		})
 	}
 }
@@ -257,13 +300,23 @@ func Test_parseValueLine(t *testing.T) {
 			item := &Item{}
 			gotLen, err := parseValueLine([]byte(tt.line), item, tt.withCAS)
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
-				assert.Contains(t, err.Error(), tt.errContext)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
+				if !strings.Contains(err.Error(), tt.errContext) {
+					t.Errorf("%v does not contain %v", err.Error(), tt.errContext)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.wantLen, gotLen)
-			assert.Equal(t, tt.wantItem, *item)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(gotLen, tt.wantLen) {
+				t.Errorf("got %#v, want %#v", gotLen, tt.wantLen)
+			}
+			if !reflect.DeepEqual(*item, tt.wantItem) {
+				t.Errorf("got %#v, want %#v", *item, tt.wantItem)
+			}
 		})
 	}
 }
@@ -292,11 +345,17 @@ func Test_parseStats(t *testing.T) {
 		ReservedFDs: 1234567890, AcceptingConns: true, HashIsExpanding: true,
 	}
 	got, err := parseStats(lines)
-	require.NoError(t, err)
-	assert.Equal(t, want, got)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %#v, want %#v", got, want)
+	}
 
 	_, err = parseStats(nil)
-	assert.ErrorIs(t, err, ErrMalformedResponse)
+	if !errors.Is(err, ErrMalformedResponse) {
+		t.Errorf("got error %v, want %v", err, ErrMalformedResponse)
+	}
 }
 
 func Test_buildSimpleCommands(t *testing.T) {
@@ -353,15 +412,27 @@ func Test_buildSimpleCommands(t *testing.T) {
 			req, resp := tt.build()
 			defer releaseReqAndResp(req, resp)
 
-			assert.Equal(t, tt.wantRaw, string(req.raw))
-			assert.Equal(t, tt.wantKey, string(req.key))
-			assert.Equal(t, strings.Fields(tt.wantRaw)[0], string(req.cmd))
-			assert.Equal(t, tt.indicator, resp.endIndicator)
+			if !reflect.DeepEqual(string(req.raw), tt.wantRaw) {
+				t.Errorf("got %#v, want %#v", string(req.raw), tt.wantRaw)
+			}
+			if !reflect.DeepEqual(string(req.key), tt.wantKey) {
+				t.Errorf("got %#v, want %#v", string(req.key), tt.wantKey)
+			}
+			if !reflect.DeepEqual(string(req.cmd), strings.Fields(tt.wantRaw)[0]) {
+				t.Errorf("got %#v, want %#v", string(req.cmd), strings.Fields(tt.wantRaw)[0])
+			}
+			if !reflect.DeepEqual(resp.endIndicator, tt.indicator) {
+				t.Errorf("got %#v, want %#v", resp.endIndicator, tt.indicator)
+			}
 			switch tt.indicator {
 			case endIndicatorLimitedLines:
-				assert.Equal(t, uint8(1), resp.limitedLines)
+				if !reflect.DeepEqual(resp.limitedLines, uint8(1)) {
+					t.Errorf("got %#v, want %#v", resp.limitedLines, uint8(1))
+				}
 			case endIndicatorSpecificEndLine:
-				assert.Equal(t, tt.endLine, string(resp.specEndLine))
+				if !reflect.DeepEqual(string(resp.specEndLine), tt.endLine) {
+					t.Errorf("got %#v, want %#v", string(resp.specEndLine), tt.endLine)
+				}
 			}
 		})
 	}
@@ -383,11 +454,17 @@ func Test_parseArithmetic(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := parseArithmetic([]byte(tt.line))
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %#v, want %#v", got, tt.want)
+			}
 		})
 	}
 }
@@ -429,14 +506,26 @@ func TestCodecCapabilitiesApplyPerStorageOperation(t *testing.T) {
 				req, resp, err = buildMetaSetCommand([]byte("foo"), []byte("bar"), &metaSetFlags{M: mode}, codec)
 			}
 			if operation == "append" || operation == "meta append" {
-				require.NoError(t, err)
-				require.NotNil(t, req)
-				require.NotNil(t, resp)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if req == nil {
+					t.Fatalf("got nil, want non-nil")
+				}
+				if resp == nil {
+					t.Fatalf("got nil, want non-nil")
+				}
 				releaseReqAndResp(req, resp)
 			} else {
-				require.ErrorIs(t, err, ErrNotSupported)
-				require.Nil(t, req)
-				require.Nil(t, resp)
+				if !errors.Is(err, ErrNotSupported) {
+					t.Fatalf("got error %v, want %v", err, ErrNotSupported)
+				}
+				if req != nil {
+					t.Fatalf("got %#v, want nil", req)
+				}
+				if resp != nil {
+					t.Fatalf("got %#v, want nil", resp)
+				}
 			}
 		})
 	}

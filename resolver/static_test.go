@@ -2,9 +2,9 @@ package resolver
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 )
 
 func TestStaticResolve(t *testing.T) {
@@ -36,9 +36,16 @@ func TestStaticResolve(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, next, err := NewStatic().Resolve(t.Context(), test.target)
-			require.NoError(t, err)
-			require.Nil(t, next, "static resolution never schedules a refresh")
-			require.Equal(t, ResolveResult{Addrs: test.want}, result)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if next != nil {
+				t.Fatalf("static resolution never schedules a refresh: got %v", next)
+			}
+			want := ResolveResult{Addrs: test.want}
+			if !reflect.DeepEqual(result, want) {
+				t.Fatalf("got %#v, want %#v", result, want)
+			}
 		})
 	}
 }
@@ -61,9 +68,15 @@ func TestStaticInvalidTarget(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			result, next, err := NewStatic().Resolve(t.Context(), target)
-			require.ErrorIs(t, err, ErrInvalidAddress)
-			require.Empty(t, result)
-			require.Nil(t, next)
+			if !errors.Is(err, ErrInvalidAddress) {
+				t.Fatalf("got error %v, want %v", err, ErrInvalidAddress)
+			}
+			if !reflect.DeepEqual(result, ResolveResult{}) {
+				t.Fatalf("got result %#v, want empty", result)
+			}
+			if next != nil {
+				t.Fatalf("got next %v, want nil", next)
+			}
 		})
 	}
 }
@@ -72,7 +85,13 @@ func TestStaticCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	result, next, err := NewStatic().Resolve(ctx, "localhost:11211")
-	require.ErrorIs(t, err, context.Canceled)
-	require.Empty(t, result)
-	require.Nil(t, next)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want %v", err, context.Canceled)
+	}
+	if !reflect.DeepEqual(result, ResolveResult{}) {
+		t.Fatalf("got result %#v, want empty", result)
+	}
+	if next != nil {
+		t.Fatalf("got next %v, want nil", next)
+	}
 }

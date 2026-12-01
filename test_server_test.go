@@ -4,8 +4,6 @@ import (
 	"net"
 	"sync"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 )
 
 // startTCPTestServer stops accepting and closes active connections before
@@ -13,7 +11,9 @@ import (
 func startTCPTestServer(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
 	var connections sync.Map
 	var handlers sync.WaitGroup
 	acceptDone := make(chan struct{})
@@ -33,7 +33,9 @@ func startTCPTestServer(t *testing.T, serve func(net.Conn)) string {
 		}
 	}()
 	t.Cleanup(func() {
-		require.NoError(t, listener.Close())
+		if err := listener.Close(); err != nil {
+			t.Errorf("close listener: %v", err)
+		}
 		<-acceptDone
 		connections.Range(func(key, _ any) bool {
 			_ = key.(net.Conn).Close()

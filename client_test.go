@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +20,6 @@ import (
 	"time"
 
 	pkgerrors "github.com/pkg/errors"
-	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
@@ -44,8 +45,12 @@ func TestClientCloseConcurrent(t *testing.T) {
 		conns = append(conns, raw)
 		n.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 		cn, err := n.pool.get(t.Context())
-		require.NoError(t, err)
-		require.NoError(t, n.pool.put(cn))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := n.pool.put(cn); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	}
 	results := make(chan error, 20)
 	for range cap(results) {
@@ -54,7 +59,9 @@ func TestClientCloseConcurrent(t *testing.T) {
 	for range cap(results) {
 		select {
 		case err := <-results:
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 		case <-time.After(time.Second):
 			t.Fatal("concurrent Close did not finish")
 		}
@@ -63,18 +70,26 @@ func TestClientCloseConcurrent(t *testing.T) {
 		requirePoolClosed(t, inst.pool)
 	}
 	for _, cn := range conns {
-		require.EqualValues(t, 1, cn.closes.Load(), "concurrent close must clean up each connection once")
+		if !testEqualValues(cn.closes.Load(), 1) {
+			t.Fatalf("concurrent close must clean up each connection once: got %#v, want %#v", cn.closes.Load(), 1)
+		}
 	}
 	_, closedErr := c.topology.allNodes()
-	require.ErrorIs(t, closedErr, ErrClientClosed)
+	if !errors.Is(closedErr, ErrClientClosed) {
+		t.Fatalf("got error %v, want %v", closedErr, ErrClientClosed)
+	}
 	_, err := c.Version(t.Context())
-	require.ErrorIs(t, err, ErrClientClosed)
+	if !errors.Is(err, ErrClientClosed) {
+		t.Fatalf("got error %v, want %v", err, ErrClientClosed)
+	}
 }
 
 func TestClientCloseAggregatesNodeErrors(t *testing.T) {
 	firstErr, secondErr := errors.New("first node close failed"), errors.New("second node close failed")
 	cc, err := New("a:11211,b:11211", WithMaxConns(1), WithMaxIdleConns(1))
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	// The close errors are expected and checked below; cleanup must still run if setup fails.
 	t.Cleanup(func() { _ = cc.Close() })
 	c := cc.(*client)
@@ -93,15 +108,27 @@ func TestClientCloseAggregatesNodeErrors(t *testing.T) {
 		n := view.nodes[resolver.Addr{Network: "tcp", Address: test.address}]
 		n.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 		cn, getErr := n.pool.get(t.Context())
-		require.NoError(t, getErr)
-		require.NoError(t, n.pool.put(cn))
+		if getErr != nil {
+			t.Fatalf("unexpected error: %v", getErr)
+		}
+		if err := n.pool.put(cn); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	}
 	closeErr := cc.Close()
-	require.ErrorIs(t, closeErr, firstErr)
-	require.ErrorIs(t, closeErr, secondErr)
-	require.NoError(t, cc.Close(), "repeated close must not retry node cleanup")
+	if !errors.Is(closeErr, firstErr) {
+		t.Fatalf("got error %v, want %v", closeErr, firstErr)
+	}
+	if !errors.Is(closeErr, secondErr) {
+		t.Fatalf("got error %v, want %v", closeErr, secondErr)
+	}
+	if err := cc.Close(); err != nil {
+		t.Fatalf("repeated close must not retry node cleanup: %v", err)
+	}
 	for _, raw := range raws {
-		require.EqualValues(t, 1, raw.closes.Load())
+		if !testEqualValues(raw.closes.Load(), 1) {
+			t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+		}
 	}
 }
 
@@ -110,17 +137,35 @@ func TestClientAcceptsDuplicateInitialTopology(t *testing.T) {
 	cc, err := New("directory", WithResolver(resolverFunc(func(context.Context, string) (resolver.ResolveResult, *time.Time, error) {
 		return resolver.ResolveResult{Generation: 1, Addrs: []*resolver.Addr{a, a.Clone()}}, nil, nil
 	})))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, cc.Close()) })
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := cc.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	top := cc.(*client).topology
 	view := topologyView(top)
-	require.Equal(t, []*resolver.Addr{a}, view.addrs)
-	require.Len(t, view.nodes, 1)
-	require.Equal(t, uint64(1), view.generation)
+	if !reflect.DeepEqual(view.addrs, []*resolver.Addr{a}) {
+		t.Fatalf("got %#v, want %#v", view.addrs, []*resolver.Addr{a})
+	}
+	if len(view.nodes) != 1 {
+		t.Fatalf("got len=%d, want %d", len(view.nodes), 1)
+	}
+	if !reflect.DeepEqual(view.generation, uint64(1)) {
+		t.Fatalf("got %#v, want %#v", view.generation, uint64(1))
+	}
 	nodes, err := top.allNodes()
-	require.NoError(t, err)
-	require.Len(t, nodes, 1, "duplicate initial members must not create duplicate broadcast targets")
-	require.Equal(t, a, nodes[0].addr)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(nodes) != 1 {
+		t.Fatalf("duplicate initial members must not create duplicate broadcast targets: got len=%d, want %d", len(nodes), 1)
+	}
+	if !reflect.DeepEqual(nodes[0].addr, a) {
+		t.Fatalf("got %#v, want %#v", nodes[0].addr, a)
+	}
 }
 
 func TestClientRejectsInvalidInitialTopology(t *testing.T) {
@@ -136,10 +181,16 @@ func TestClientRejectsInvalidInitialTopology(t *testing.T) {
 				return resolver.ResolveResult{Addrs: test.addrs}, nil, nil
 			})))
 			if cc != nil {
-				require.NoError(t, cc.Close())
+				if err := cc.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			}
-			require.ErrorIs(t, err, ErrInvalidAddress)
-			require.Nil(t, cc)
+			if !errors.Is(err, ErrInvalidAddress) {
+				t.Fatalf("got error %v, want %v", err, ErrInvalidAddress)
+			}
+			if cc != nil {
+				t.Fatalf("got %#v, want nil", cc)
+			}
 		})
 	}
 }
@@ -155,8 +206,12 @@ func TestClientResolverCustomInitialTimeout(t *testing.T) {
 			}
 		})
 		c, err := New("directory", WithResolver(r), WithResolveTimeout(10*time.Second))
-		require.NoError(t, err, "the configured timeout must also apply during initialization")
-		require.NoError(t, c.Close())
+		if err != nil {
+			t.Fatalf("the configured timeout must also apply during initialization: %v", err)
+		}
+		if err := c.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	})
 }
 
@@ -177,36 +232,64 @@ func TestClientResolverOwnsLifecycle(t *testing.T) {
 		initialCtx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		cc, err := NewWithContext(initialCtx, "directory", WithResolver(r))
-		require.NoError(t, err)
-		defer func() { require.NoError(t, cc.Close()) }()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		defer func() {
+			if err := cc.Close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}()
 		cancel()
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		require.Equal(t, 2, int(calls.Load()), "canceling the constructor context must not stop background discovery")
+		if !reflect.DeepEqual(int(calls.Load()), 2) {
+			t.Fatalf("canceling the constructor context must not stop background discovery: got %#v, want %#v", int(calls.Load()), 2)
+		}
 		time.Sleep(29 * time.Minute)
 		synctest.Wait()
-		require.Equal(t, 2, int(calls.Load()))
+		if !reflect.DeepEqual(int(calls.Load()), 2) {
+			t.Fatalf("got %#v, want %#v", int(calls.Load()), 2)
+		}
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.Equal(t, 3, int(calls.Load()), "unchanged topology must still use the new schedule")
+		if !reflect.DeepEqual(int(calls.Load()), 3) {
+			t.Fatalf("unchanged topology must still use the new schedule: got %#v, want %#v", int(calls.Load()), 3)
+		}
 	})
 }
 
 func TestClientStaticResolverRemainsUsableWithoutRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cc, err := New("a:11211")
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		c := cc.(*client)
-		defer func() { require.NoError(t, c.Close()) }()
+		defer func() {
+			if err := c.Close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		}()
 		time.Sleep(time.Hour)
 		synctest.Wait()
-		require.Len(t, clientView(c).addrs, 1, "static resolution must publish its node")
+		if len(clientView(c).addrs) != 1 {
+			t.Fatalf("static resolution must publish its node: got len=%d, want %d", len(clientView(c).addrs), 1)
+		}
 		inst, err := c.topology.pickNode(c.options.picker, nil, nil)
-		require.NoError(t, err, "finishing static resolution must not close the client")
-		require.Equal(t, "a:11211", inst.addr.Address)
-		require.NoError(t, c.Close(), "shutdown must not wait for an unstarted resolver loop")
+		if err != nil {
+			t.Fatalf("finishing static resolution must not close the client: %v", err)
+		}
+		if !reflect.DeepEqual(inst.addr.Address, "a:11211") {
+			t.Fatalf("got %#v, want %#v", inst.addr.Address, "a:11211")
+		}
+		if err := c.Close(); err != nil {
+			t.Fatalf("shutdown must not wait for an unstarted resolver loop: %v", err)
+		}
 		_, err = c.topology.pickNode(c.options.picker, nil, nil)
-		require.ErrorIs(t, err, ErrClientClosed)
+		if !errors.Is(err, ErrClientClosed) {
+			t.Fatalf("got error %v, want %v", err, ErrClientClosed)
+		}
 	})
 }
 
@@ -218,16 +301,32 @@ func TestNewWithContextPublishesInitialTopology(t *testing.T) {
 				return resolver.ResolveResult{Generation: generation, Addrs: []*resolver.Addr{addr}}, nil, nil
 			})
 			cc, err := NewWithContext(t.Context(), "directory", WithResolver(r))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, cc.Close()) })
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := cc.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			c := cc.(*client)
 			view := clientView(c)
-			require.Len(t, view.addrs, 1)
-			require.Equal(t, *addr, *view.addrs[0])
-			require.Equal(t, generation, view.generation)
+			if len(view.addrs) != 1 {
+				t.Fatalf("got len=%d, want %d", len(view.addrs), 1)
+			}
+			if !reflect.DeepEqual(*view.addrs[0], *addr) {
+				t.Fatalf("got %#v, want %#v", *view.addrs[0], *addr)
+			}
+			if !reflect.DeepEqual(view.generation, generation) {
+				t.Fatalf("got %#v, want %#v", view.generation, generation)
+			}
 			inst, err := c.topology.pickNode(c.options.picker, nil, []byte("key"))
-			require.NoError(t, err)
-			require.Equal(t, *addr, *inst.addr)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(*inst.addr, *addr) {
+				t.Fatalf("got %#v, want %#v", *inst.addr, *addr)
+			}
 		})
 	}
 }
@@ -250,9 +349,13 @@ func TestCompressionDisablesAppendPrepend(t *testing.T) {
 				}
 				var item *MetaItem
 				item, err = c.MetaSet(t.Context(), []byte("key"), []byte("value"), MetaSetFlagModeSwitch(mode))
-				require.Nil(t, item)
+				if item != nil {
+					t.Fatalf("got %#v, want nil", item)
+				}
 			}
-			require.ErrorIs(t, err, ErrNotSupported)
+			if !errors.Is(err, ErrNotSupported) {
+				t.Fatalf("got error %v, want %v", err, ErrNotSupported)
+			}
 		})
 	}
 }
@@ -273,27 +376,51 @@ func TestClientPickConnReleaseDrainsNodeOnce(t *testing.T) {
 	raw := newTestConn()
 	n.pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 	addr, cn, releaseFn, err := pickTestConn(t.Context(), c, nil, nil)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	defer releaseFn()
-	require.Equal(t, a, addr)
-	require.Same(t, raw, cn)
-	require.NoError(t, updateTopology(c, []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}))
-	require.NoError(t, c.Close())
-	require.Zero(t, raw.closes.Load(), "the lease preserves the borrowed connection during shutdown")
+	if !reflect.DeepEqual(addr, a) {
+		t.Fatalf("got %#v, want %#v", addr, a)
+	}
+	if cn != raw {
+		t.Fatalf("got %p, want %p", cn, raw)
+	}
+	if err := updateTopology(c, []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !testIsZero(raw.closes.Load()) {
+		t.Fatalf("the lease preserves the borrowed connection during shutdown: got non-zero %#v", raw.closes.Load())
+	}
 	releaseFn()
 	releaseFn()
 	requireNodeClosed(t, n)
-	require.EqualValues(t, 1, raw.closes.Load())
+	if !testEqualValues(raw.closes.Load(), 1) {
+		t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+	}
 }
 
 func TestClientPickConnRoutingFailureReturnsNoAddr(t *testing.T) {
 	c := newTestClient(t, []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")})
-	require.NoError(t, c.Close())
+	if err := c.Close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	addr, cn, releaseFn, err := pickTestConn(t.Context(), c, nil, nil)
-	require.ErrorIs(t, err, ErrClientClosed)
-	require.Nil(t, addr)
-	require.Nil(t, cn)
-	require.Nil(t, releaseFn)
+	if !errors.Is(err, ErrClientClosed) {
+		t.Fatalf("got error %v, want %v", err, ErrClientClosed)
+	}
+	if addr != nil {
+		t.Fatalf("got %#v, want nil", addr)
+	}
+	if cn != nil {
+		t.Fatalf("got %#v, want nil", cn)
+	}
+	if releaseFn != nil {
+		t.Fatal("got non-nil releaseFn, want nil")
+	}
 }
 
 func TestClientPickConnFailureDoesNotLeakRemovedNode(t *testing.T) {
@@ -314,7 +441,9 @@ func TestClientPickConnFailureDoesNotLeakRemovedNode(t *testing.T) {
 					}
 					var err error
 					_, _, releaseOwner, err = pickTestConn(ctx, c, nil, nil)
-					require.NoError(t, err)
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 					defer releaseOwner()
 					failure = nil
 				} else {
@@ -332,17 +461,27 @@ func TestClientPickConnFailureDoesNotLeakRemovedNode(t *testing.T) {
 					done <- poolGetResult{cn, err}
 				}()
 				synctest.Wait()
-				require.Empty(t, done)
-				require.NoError(t, updateTopology(c, []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}))
+				if !testIsEmpty(done) {
+					t.Fatalf("got non-empty %#v", done)
+				}
+				if err := updateTopology(c, []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				if releaseOwner == nil {
 					close(proceed)
 				}
 				got := <-done
-				require.Nil(t, got.cn)
+				if got.cn != nil {
+					t.Fatalf("got %#v, want nil", got.cn)
+				}
 				if failure != nil {
-					require.ErrorIs(t, got.err, failure)
+					if !errors.Is(got.err, failure) {
+						t.Fatalf("got error %v, want %v", got.err, failure)
+					}
 				} else {
-					require.ErrorContains(t, got.err, "connection pool is closed")
+					if got.err == nil || !strings.Contains(got.err.Error(), "connection pool is closed") {
+						t.Fatalf("error %v does not contain %v", got.err, "connection pool is closed")
+					}
 				}
 				if releaseOwner != nil {
 					releaseOwner()
@@ -361,7 +500,9 @@ func TestClientDispatchWithoutTracingDoesNotAllocateForKey(t *testing.T) {
 				c.metrics = telemetry.NewConfig(telemetry.WithMeterProvider(metricnoop.NewMeterProvider())).Metrics()
 			}
 			// A closed client isolates telemetry allocations from connection and I/O work.
-			require.NoError(t, c.Close())
+			if err := c.Close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			ctx := t.Context()
 			req, resp := &request{cmd: []byte("get")}, &response{}
 			var requestErr error
@@ -372,10 +513,16 @@ func TestClientDispatchWithoutTracingDoesNotAllocateForKey(t *testing.T) {
 				})
 			}
 			withoutKey := measure(nil)
-			require.ErrorIs(t, requestErr, ErrClientClosed)
+			if !errors.Is(requestErr, ErrClientClosed) {
+				t.Fatalf("got error %v, want %v", requestErr, ErrClientClosed)
+			}
 			withKey := measure([]byte(strings.Repeat("k", 250)))
-			require.ErrorIs(t, requestErr, ErrClientClosed)
-			require.Equal(t, withoutKey, withKey, "request keys must not add allocations when tracing is disabled")
+			if !errors.Is(requestErr, ErrClientClosed) {
+				t.Fatalf("got error %v, want %v", requestErr, ErrClientClosed)
+			}
+			if !reflect.DeepEqual(withKey, withoutKey) {
+				t.Fatalf("request keys must not add allocations when tracing is disabled: got %#v, want %#v", withKey, withoutKey)
+			}
 		})
 	}
 }
@@ -402,8 +549,12 @@ func TestClientDispatchRecordsBorrowingAndRequestResult(t *testing.T) {
 					failure := pkgerrors.New("request failed")
 					raw := newTestConn()
 					raw.respond = func([]byte) ([]byte, error) {
-						require.Zero(t, span.ends, "request I/O must run before ending its span")
-						require.Empty(t, meter.Values("memcached.operation.calls"))
+						if !testIsZero(span.ends) {
+							t.Fatalf("request I/O must run before ending its span: got non-zero %#v", span.ends)
+						}
+						if !testIsEmpty(meter.Values("memcached.operation.calls")) {
+							t.Fatalf("got non-empty %#v", meter.Values("memcached.operation.calls"))
+						}
 						time.Sleep(200 * time.Millisecond)
 						if stage == "send failure" {
 							return nil, failure
@@ -415,7 +566,9 @@ func TestClientDispatchRecordsBorrowingAndRequestResult(t *testing.T) {
 					}
 					n.pool.createConn = func(ctx context.Context) (memcachedConn, error) {
 						if tracingEnabled {
-							require.Same(t, span, trace.SpanFromContext(ctx), "borrowing must use the request span context")
+							if trace.SpanFromContext(ctx) != span {
+								t.Fatalf("borrowing must use the request span context: got %p, want %p", trace.SpanFromContext(ctx), span)
+							}
 						}
 						time.Sleep(100 * time.Millisecond)
 						if stage == "borrow failure" {
@@ -424,11 +577,14 @@ func TestClientDispatchRecordsBorrowingAndRequestResult(t *testing.T) {
 						return raw, nil
 					}
 					wantDuration := 300 * time.Millisecond
-					if stage == "routing failure" {
+					switch stage {
+					case "routing failure":
 						failure = ErrClientClosed
-						require.NoError(t, c.Close())
+						if err := c.Close(); err != nil {
+							t.Fatalf("unexpected error: %v", err)
+						}
 						wantDuration = 0
-					} else if stage == "borrow failure" {
+					case "borrow failure":
 						wantDuration = 100 * time.Millisecond
 					}
 
@@ -438,44 +594,84 @@ func TestClientDispatchRecordsBorrowingAndRequestResult(t *testing.T) {
 						wantServer, wantNetwork = "", ""
 					}
 					if tracingEnabled {
-						require.Equal(t, wantServer, span.attributes["net.peer.name"].AsString())
-						require.Equal(t, wantNetwork, span.attributes["net.transport"].AsString())
+						if !reflect.DeepEqual(span.attributes["net.peer.name"].AsString(), wantServer) {
+							t.Fatalf("got %#v, want %#v", span.attributes["net.peer.name"].AsString(), wantServer)
+						}
+						if !reflect.DeepEqual(span.attributes["net.transport"].AsString(), wantNetwork) {
+							t.Fatalf("got %#v, want %#v", span.attributes["net.transport"].AsString(), wantNetwork)
+						}
 					}
 					for _, measurement := range meter.Measurements() {
 						if !strings.HasPrefix(measurement.Name, "memcached.operation.") {
 							continue
 						}
 						operation, exists := measurement.Attributes.Value("db.operation")
-						require.True(t, exists, "%s must have an operation attribute", measurement.Name)
-						require.Equal(t, "version", operation.AsString(), measurement.Name)
+						if !exists {
+							t.Fatalf("%s must have an operation attribute", measurement.Name)
+						}
+						if !reflect.DeepEqual(operation.AsString(), "version") {
+							t.Fatalf("%s", measurement.Name)
+						}
 						server, exists := measurement.Attributes.Value("net.peer.name")
-						require.True(t, exists, "%s must have a server attribute", measurement.Name)
-						require.Equal(t, wantServer, server.AsString(), measurement.Name)
+						if !exists {
+							t.Fatalf("%s must have a server attribute", measurement.Name)
+						}
+						if !reflect.DeepEqual(server.AsString(), wantServer) {
+							t.Fatalf("%s", measurement.Name)
+						}
 					}
 					if tracingEnabled {
-						require.Equal(t, wantDuration, span.duration, "duration includes borrowing and request I/O")
-						require.Equal(t, 1, span.ends)
+						if !reflect.DeepEqual(span.duration, wantDuration) {
+							t.Fatalf("duration includes borrowing and request I/O: got %#v, want %#v", span.duration, wantDuration)
+						}
+						if !reflect.DeepEqual(span.ends, 1) {
+							t.Fatalf("got %#v, want %#v", span.ends, 1)
+						}
 					}
-					require.Equal(t, []float64{1}, meter.Values("memcached.operation.calls"))
-					require.Equal(t, []float64{wantDuration.Seconds()}, meter.Values("memcached.operation.duration"))
+					if !reflect.DeepEqual(meter.Values("memcached.operation.calls"), []float64{1}) {
+						t.Fatalf("got %#v, want %#v", meter.Values("memcached.operation.calls"), []float64{1})
+					}
+					if !reflect.DeepEqual(meter.Values("memcached.operation.duration"), []float64{wantDuration.Seconds()}) {
+						t.Fatalf("got %#v, want %#v", meter.Values("memcached.operation.duration"), []float64{wantDuration.Seconds()})
+					}
 					if stage == "success" {
-						require.NoError(t, err)
-						require.Equal(t, "test", version)
-						if tracingEnabled {
-							require.Nil(t, span.err)
-							require.Equal(t, codes.Ok, span.status)
+						if err != nil {
+							t.Fatalf("unexpected error: %v", err)
 						}
-						require.Empty(t, meter.Values("memcached.operation.errors"))
+						if !reflect.DeepEqual(version, "test") {
+							t.Fatalf("got %#v, want %#v", version, "test")
+						}
+						if tracingEnabled {
+							if span.err != nil {
+								t.Fatalf("got %#v, want nil", span.err)
+							}
+							if !reflect.DeepEqual(span.status, codes.Ok) {
+								t.Fatalf("got %#v, want %#v", span.status, codes.Ok)
+							}
+						}
+						if !testIsEmpty(meter.Values("memcached.operation.errors")) {
+							t.Fatalf("got non-empty %#v", meter.Values("memcached.operation.errors"))
+						}
 					} else {
-						require.ErrorIs(t, err, failure)
-						if tracingEnabled {
-							require.ErrorIs(t, span.err, failure)
-							require.Equal(t, codes.Error, span.status)
+						if !errors.Is(err, failure) {
+							t.Fatalf("got error %v, want %v", err, failure)
 						}
-						require.Equal(t, []float64{1}, meter.Values("memcached.operation.errors"))
+						if tracingEnabled {
+							if !errors.Is(span.err, failure) {
+								t.Fatalf("got error %v, want %v", span.err, failure)
+							}
+							if !reflect.DeepEqual(span.status, codes.Error) {
+								t.Fatalf("got %#v, want %#v", span.status, codes.Error)
+							}
+						}
+						if !reflect.DeepEqual(meter.Values("memcached.operation.errors"), []float64{1}) {
+							t.Fatalf("got %#v, want %#v", meter.Values("memcached.operation.errors"), []float64{1})
+						}
 					}
 					if stage != "routing failure" && stage != "borrow failure" {
-						require.Equal(t, 1, raw.pool.stats().IdleConns, "dispatch must release the borrowed connection")
+						if !reflect.DeepEqual(raw.pool.stats().IdleConns, 1) {
+							t.Fatalf("dispatch must release the borrowed connection: got %#v, want %#v", raw.pool.stats().IdleConns, 1)
+						}
 					}
 				})
 			})
@@ -553,11 +749,21 @@ func TestClientDispatchRecordsIOErrors(t *testing.T) {
 			}
 			c.tracer = telemetry.NewConfig(telemetry.WithTracerProvider(provider)).Tracer()
 			_, err := c.Version(t.Context())
-			require.ErrorIs(t, err, failure)
-			require.ErrorIs(t, span.err, failure)
-			require.Equal(t, codes.Error, span.status)
-			require.Equal(t, 1, span.ends)
-			require.Equal(t, 1, raw.pool.stats().IdleConns)
+			if !errors.Is(err, failure) {
+				t.Fatalf("got error %v, want %v", err, failure)
+			}
+			if !errors.Is(span.err, failure) {
+				t.Fatalf("got error %v, want %v", span.err, failure)
+			}
+			if !reflect.DeepEqual(span.status, codes.Error) {
+				t.Fatalf("got %#v, want %#v", span.status, codes.Error)
+			}
+			if !reflect.DeepEqual(span.ends, 1) {
+				t.Fatalf("got %#v, want %#v", span.ends, 1)
+			}
+			if !reflect.DeepEqual(raw.pool.stats().IdleConns, 1) {
+				t.Fatalf("got %#v, want %#v", raw.pool.stats().IdleConns, 1)
+			}
 		})
 	}
 }
@@ -584,19 +790,33 @@ func TestClientRequestsKeepSelectedNode(t *testing.T) {
 		done := make(chan result, 1)
 		go func() { v, err := c.Version(t.Context()); done <- result{v, err} }()
 		<-started
-		require.NoError(t, updateTopology(c, []*resolver.Addr{b}))
-		require.Zero(t, rawA.closes.Load(), "the selected request keeps its lease")
+		if err := updateTopology(c, []*resolver.Addr{b}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !testIsZero(rawA.closes.Load()) {
+			t.Fatalf("the selected request keeps its lease: got non-zero %#v", rawA.closes.Load())
+		}
 		rawB := newTestConn([]byte("VERSION b\r\n"))
 		clientView(c).nodes[*b].pool.createConn = func(context.Context) (memcachedConn, error) { return rawB, nil }
 		v, err := c.Version(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, "b", v)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(v, "b") {
+			t.Fatalf("got %#v, want %#v", v, "b")
+		}
 		finish()
 		got := <-done
-		require.NoError(t, got.err)
-		require.Equal(t, "a", got.version)
+		if got.err != nil {
+			t.Fatalf("unexpected error: %v", got.err)
+		}
+		if !reflect.DeepEqual(got.version, "a") {
+			t.Fatalf("got %#v, want %#v", got.version, "a")
+		}
 		requireNodeClosed(t, old)
-		require.EqualValues(t, 1, rawA.closes.Load())
+		if !testEqualValues(rawA.closes.Load(), 1) {
+			t.Fatalf("got %#v, want %#v", rawA.closes.Load(), 1)
+		}
 	})
 }
 
@@ -606,9 +826,13 @@ func TestClientRejectsPickerOutsideActiveAddresses(t *testing.T) {
 			pickerFunc := testPickerFunc(func([]*resolver.Addr, []byte, []byte) (*resolver.Addr, error) { return result, nil })
 			c := newTestClient(t, []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")}, WithPicker(pickerFunc))
 			_, err := c.Version(context.Background())
-			require.ErrorIs(t, err, ErrInvalidAddress)
+			if !errors.Is(err, ErrInvalidAddress) {
+				t.Fatalf("got error %v, want %v", err, ErrInvalidAddress)
+			}
 			for _, p := range clientView(c).nodes {
-				require.Zero(t, p.pool.stats().TotalConns)
+				if !testIsZero(p.pool.stats().TotalConns) {
+					t.Fatalf("got non-zero %#v", p.pool.stats().TotalConns)
+				}
 			}
 		})
 	}
@@ -646,15 +870,29 @@ func TestClientBroadcastRejectsRemovedUnborrowedTarget(t *testing.T) {
 		}()
 		<-started
 		synctest.Wait()
-		require.Same(t, second.pool, <-called)
-		require.NoError(t, updateTopology(c, []*resolver.Addr{b, resolver.NewAddr("tcp", "c:11211")}))
+		if <-called != second.pool {
+			t.Fatalf("got %p, want %p", <-called, second.pool)
+		}
+		if err := updateTopology(c, []*resolver.Addr{b, resolver.NewAddr("tcp", "c:11211")}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		finish()
-		require.Error(t, <-done, "removal rejects a target that is still dialing")
-		require.Empty(t, called, "removed and newly added targets must not execute")
+		if <-done == nil {
+			t.Fatalf("removal rejects a target that is still dialing")
+		}
+		if !testIsEmpty(called) {
+			t.Fatalf("removed and newly added targets must not execute: got non-empty %#v", called)
+		}
 		requireNodeClosed(t, first)
-		require.EqualValues(t, 1, rawA.closes.Load())
-		require.Zero(t, rawB.closes.Load(), "the retained node keeps its idle connection")
-		require.Zero(t, clientView(c).nodes[resolver.Addr{Network: "tcp", Address: "c:11211"}].pool.stats().TotalConns)
+		if !testEqualValues(rawA.closes.Load(), 1) {
+			t.Fatalf("got %#v, want %#v", rawA.closes.Load(), 1)
+		}
+		if !testIsZero(rawB.closes.Load()) {
+			t.Fatalf("the retained node keeps its idle connection: got non-zero %#v", rawB.closes.Load())
+		}
+		if !testIsZero(clientView(c).nodes[resolver.Addr{Network: "tcp", Address: "c:11211"}].pool.stats().TotalConns) {
+			t.Fatalf("got non-zero %#v", clientView(c).nodes[resolver.Addr{Network: "tcp", Address: "c:11211"}].pool.stats().TotalConns)
+		}
 	})
 }
 
@@ -683,19 +921,39 @@ func TestClientBroadcastKeepsOriginalTargets(t *testing.T) {
 			}, "test")
 		}()
 		targets := []*connPool{<-entered, <-entered}
-		require.ElementsMatch(t, []*connPool{initial.nodes[*a].pool, initial.nodes[*b].pool}, targets)
-		require.NoError(t, updateTopology(c, []*resolver.Addr{b, d}))
+		if !testElementsMatch(targets, []*connPool{initial.nodes[*a].pool, initial.nodes[*b].pool}) {
+			t.Fatalf("elements mismatch: got %#v, want %#v", targets, []*connPool{initial.nodes[*a].pool, initial.nodes[*b].pool})
+		}
+		if err := updateTopology(c, []*resolver.Addr{b, d}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		clientView(c).nodes[*d].pool.createConn = func(context.Context) (memcachedConn, error) { return rawD, nil }
 		finish()
-		require.NoError(t, <-done)
-		require.Equal(t, [][]byte{[]byte("flush_all\r\n")}, rawA.writes)
-		require.Equal(t, rawA.writes, rawB.writes)
-		require.Empty(t, rawD.writes, "new members wait for the next broadcast")
+		if <-done != nil {
+			t.Fatalf("unexpected error: %v", <-done)
+		}
+		if !reflect.DeepEqual(rawA.writes, [][]byte{[]byte("flush_all\r\n")}) {
+			t.Fatalf("got %#v, want %#v", rawA.writes, [][]byte{[]byte("flush_all\r\n")})
+		}
+		if !reflect.DeepEqual(rawB.writes, rawA.writes) {
+			t.Fatalf("got %#v, want %#v", rawB.writes, rawA.writes)
+		}
+		if !testIsEmpty(rawD.writes) {
+			t.Fatalf("new members wait for the next broadcast: got non-empty %#v", rawD.writes)
+		}
 		requireNodeClosed(t, initial.nodes[*a])
-		require.NoError(t, c.FlushAll(t.Context()))
-		require.Len(t, rawA.writes, 1)
-		require.Len(t, rawB.writes, 2)
-		require.Equal(t, rawA.writes, rawD.writes)
+		if err := c.FlushAll(t.Context()); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(rawA.writes) != 1 {
+			t.Fatalf("got len=%d, want %d", len(rawA.writes), 1)
+		}
+		if len(rawB.writes) != 2 {
+			t.Fatalf("got len=%d, want %d", len(rawB.writes), 2)
+		}
+		if !reflect.DeepEqual(rawD.writes, rawA.writes) {
+			t.Fatalf("got %#v, want %#v", rawD.writes, rawA.writes)
+		}
 	})
 }
 
@@ -750,35 +1008,73 @@ func TestClientBroadcastContinuesAfterFailure(t *testing.T) {
 						called <- cn.getConnPool()
 						return nil
 					}, "test")
-					require.ErrorIs(t, err, failure)
-					if mode.tracing {
-						require.ErrorIs(t, span.err, failure)
-						require.Equal(t, codes.Error, span.status)
-						require.Equal(t, 1, span.ends)
-						require.Equal(t, 300*time.Millisecond, span.duration)
-						require.Equal(t, "broadcast:test", span.attributes["db.operation"].AsString())
-					} else {
-						require.Zero(t, span.ends)
+					if !errors.Is(err, failure) {
+						t.Fatalf("got error %v, want %v", err, failure)
 					}
-					if mode.metrics {
-						require.Equal(t, []float64{1}, meter.Values("memcached.operation.calls"))
-						require.Equal(t, []float64{1}, meter.Values("memcached.operation.errors"))
-						require.Equal(t, []float64{0.3}, meter.Values("memcached.operation.duration"))
-						for _, measurement := range meter.Measurements() {
-							operation, exists := measurement.Attributes.Value("db.operation")
-							require.True(t, exists)
-							require.Equal(t, "test", operation.AsString())
-							server, exists := measurement.Attributes.Value("net.peer.name")
-							require.True(t, exists)
-							require.Empty(t, server.AsString())
+					if mode.tracing {
+						if !errors.Is(span.err, failure) {
+							t.Fatalf("got error %v, want %v", span.err, failure)
+						}
+						if !reflect.DeepEqual(span.status, codes.Error) {
+							t.Fatalf("got %#v, want %#v", span.status, codes.Error)
+						}
+						if !reflect.DeepEqual(span.ends, 1) {
+							t.Fatalf("got %#v, want %#v", span.ends, 1)
+						}
+						if !reflect.DeepEqual(span.duration, 300*time.Millisecond) {
+							t.Fatalf("got %#v, want %#v", span.duration, 300*time.Millisecond)
+						}
+						if !reflect.DeepEqual(span.attributes["db.operation"].AsString(), "broadcast:test") {
+							t.Fatalf("got %#v, want %#v", span.attributes["db.operation"].AsString(), "broadcast:test")
 						}
 					} else {
-						require.Empty(t, meter.Measurements())
+						if !testIsZero(span.ends) {
+							t.Fatalf("got non-zero %#v", span.ends)
+						}
 					}
-					require.Len(t, called, 1, "the healthy target must run even when another target fails")
-					require.Same(t, second.pool, <-called)
-					require.Equal(t, 1, second.pool.stats().IdleConns)
-					require.NoError(t, c.Close())
+					if mode.metrics {
+						if !reflect.DeepEqual(meter.Values("memcached.operation.calls"), []float64{1}) {
+							t.Fatalf("got %#v, want %#v", meter.Values("memcached.operation.calls"), []float64{1})
+						}
+						if !reflect.DeepEqual(meter.Values("memcached.operation.errors"), []float64{1}) {
+							t.Fatalf("got %#v, want %#v", meter.Values("memcached.operation.errors"), []float64{1})
+						}
+						if !reflect.DeepEqual(meter.Values("memcached.operation.duration"), []float64{0.3}) {
+							t.Fatalf("got %#v, want %#v", meter.Values("memcached.operation.duration"), []float64{0.3})
+						}
+						for _, measurement := range meter.Measurements() {
+							operation, exists := measurement.Attributes.Value("db.operation")
+							if !exists {
+								t.Fatalf("got false, want true")
+							}
+							if !reflect.DeepEqual(operation.AsString(), "test") {
+								t.Fatalf("got %#v, want %#v", operation.AsString(), "test")
+							}
+							server, exists := measurement.Attributes.Value("net.peer.name")
+							if !exists {
+								t.Fatalf("got false, want true")
+							}
+							if !testIsEmpty(server.AsString()) {
+								t.Fatalf("got non-empty %#v", server.AsString())
+							}
+						}
+					} else {
+						if !testIsEmpty(meter.Measurements()) {
+							t.Fatalf("got non-empty %#v", meter.Measurements())
+						}
+					}
+					if len(called) != 1 {
+						t.Fatalf("the healthy target must run even when another target fails: got len=%d, want %d", len(called), 1)
+					}
+					if <-called != second.pool {
+						t.Fatalf("got %p, want %p", <-called, second.pool)
+					}
+					if !reflect.DeepEqual(second.pool.stats().IdleConns, 1) {
+						t.Fatalf("got %#v, want %#v", second.pool.stats().IdleConns, 1)
+					}
+					if err := c.Close(); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 					requirePoolClosed(t, first.pool)
 					requirePoolClosed(t, second.pool)
 				})
@@ -838,9 +1134,15 @@ func TestClientAutoDiscoveryAppliesTopologyChanges(t *testing.T) {
 		}
 	})
 	cc, err := New(target, WithResolver(resolver.NewAutoDiscovery(10*time.Millisecond)))
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	c := cc.(*client)
-	defer func() { require.NoError(t, c.Close()) }()
+	defer func() {
+		if err := c.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}()
 	waitRequest := func() {
 		t.Helper()
 		select {
@@ -851,31 +1153,59 @@ func TestClientAutoDiscoveryAppliesTopologyChanges(t *testing.T) {
 	}
 	waitRequest()
 	initial := clientView(c)
-	require.Len(t, initial.addrs, 1, "initial discovery must publish its data node")
+	if len(initial.addrs) != 1 {
+		t.Fatalf("initial discovery must publish its data node: got len=%d, want %d", len(initial.addrs), 1)
+	}
 	version, err := c.Version(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, "node-a", version)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(version, "node-a") {
+		t.Fatalf("got %#v, want %#v", version, "node-a")
+	}
 
 	responses <- "SERVER_ERROR discovery unavailable\r\n"
 	waitRequest()
 	waitRequest() // The next retry proves the failed result has been consumed.
-	require.Equal(t, initial, clientView(c))
+	if !reflect.DeepEqual(clientView(c), initial) {
+		t.Fatalf("got %#v, want %#v", clientView(c), initial)
+	}
 	responses <- clientConfigResponse("2", b, a)
-	require.Eventually(t, func() bool { return clientView(c).generation == 2 }, 2*time.Second, time.Millisecond)
+	if !testWaitUntil(2*time.Second, time.Millisecond, func() bool { return clientView(c).generation == 2 }) {
+		t.Fatalf("condition not met in time")
+	}
 	expanded := clientView(c)
-	require.Len(t, expanded.addrs, 2)
-	require.Same(t, initial.nodes[resolver.Addr{Network: "tcp", Address: a.address}], expanded.nodes[resolver.Addr{Network: "tcp", Address: a.address}])
-	require.NoError(t, c.FlushAll(context.Background()))
-	require.EqualValues(t, 1, a.flushes.Load())
-	require.EqualValues(t, 1, b.flushes.Load())
+	if len(expanded.addrs) != 2 {
+		t.Fatalf("got len=%d, want %d", len(expanded.addrs), 2)
+	}
+	if expanded.nodes[resolver.Addr{Network: "tcp", Address: a.address}] != initial.nodes[resolver.Addr{Network: "tcp", Address: a.address}] {
+		t.Fatalf("got %p, want %p", expanded.nodes[resolver.Addr{Network: "tcp", Address: a.address}], initial.nodes[resolver.Addr{Network: "tcp", Address: a.address}])
+	}
+	if err := c.FlushAll(context.Background()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !testEqualValues(a.flushes.Load(), 1) {
+		t.Fatalf("got %#v, want %#v", a.flushes.Load(), 1)
+	}
+	if !testEqualValues(b.flushes.Load(), 1) {
+		t.Fatalf("got %#v, want %#v", b.flushes.Load(), 1)
+	}
 
 	waitRequest()
 	responses <- clientConfigResponse("3", b)
-	require.Eventually(t, func() bool { return clientView(c).generation == 3 }, 2*time.Second, time.Millisecond)
-	require.Len(t, clientView(c).addrs, 1)
+	if !testWaitUntil(2*time.Second, time.Millisecond, func() bool { return clientView(c).generation == 3 }) {
+		t.Fatalf("condition not met in time")
+	}
+	if len(clientView(c).addrs) != 1 {
+		t.Fatalf("got len=%d, want %d", len(clientView(c).addrs), 1)
+	}
 	version, err = c.Version(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, "node-b", version)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(version, "node-b") {
+		t.Fatalf("got %#v, want %#v", version, "node-b")
+	}
 }
 
 func TestClientCloseCancelsAutoDiscoveryRead(t *testing.T) {
@@ -894,8 +1224,14 @@ func TestClientCloseCancelsAutoDiscoveryRead(t *testing.T) {
 		return err
 	})
 	c, err := New(target, WithResolver(resolver.NewAutoDiscovery(10*time.Millisecond)), WithResolveTimeout(time.Minute))
-	require.NoError(t, err)
-	defer func() { require.NoError(t, c.Close()) }()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() {
+		if err := c.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}()
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
@@ -905,7 +1241,9 @@ func TestClientCloseCancelsAutoDiscoveryRead(t *testing.T) {
 	go func() { closed <- c.Close() }()
 	select {
 	case err := <-closed:
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close did not cancel discovery")
 	}
@@ -975,11 +1313,19 @@ func TestClientDiscoveryConcurrentRequestsBroadcastAndClose(t *testing.T) {
 		return resolver.ResolveResult{Generation: uint64(n), Addrs: addrs}, &next, nil
 	})
 	cc, err := New("directory", WithResolver(r), WithPicker(picker.NewRendezvousHashPicker(42)), WithMaxConns(4), WithMaxIdleConns(2))
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	c := cc.(*client)
-	defer func() { require.NoError(t, c.Close()) }()
+	defer func() {
+		if err := c.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}()
 	initial := clientView(c)
-	require.Len(t, initial.addrs, 2, "concurrent requests require the initial topology to be published")
+	if len(initial.addrs) != 2 {
+		t.Fatalf("concurrent requests require the initial topology to be published: got len=%d, want %d", len(initial.addrs), 2)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var completed atomic.Int32
@@ -1024,8 +1370,9 @@ func TestClientDiscoveryConcurrentRequestsBroadcastAndClose(t *testing.T) {
 	// Workers can lose the race to the first Version/FlushAll on a busy scheduler.
 	// Require successful traffic on the initial topology before discovery churn starts,
 	// otherwise Close can finish with completed == 0 even though the client is healthy.
-	require.Eventually(t, func() bool { return completed.Load() > 0 }, time.Second, time.Millisecond,
-		"workers must complete requests on the initial topology before refresh")
+	if !testWaitUntil(time.Second, time.Millisecond, func() bool { return completed.Load() > 0 }) {
+		t.Fatalf("workers must complete requests on the initial topology before refresh")
+	}
 	baseline := completed.Load()
 	allowRefresh()
 	select {
@@ -1033,19 +1380,29 @@ func TestClientDiscoveryConcurrentRequestsBroadcastAndClose(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("discovery did not refresh while requests were running")
 	}
-	require.Eventually(t, func() bool { return clientView(c).generation >= 10 }, time.Second, time.Millisecond,
-		"discovery must publish changed topologies while requests run")
-	require.Eventually(t, func() bool { return completed.Load() > baseline }, time.Second, time.Millisecond,
-		"workers must keep completing requests while discovery refreshes")
-	require.NoError(t, c.Close())
+	if !testWaitUntil(time.Second, time.Millisecond, func() bool { return clientView(c).generation >= 10 }) {
+		t.Fatalf("discovery must publish changed topologies while requests run")
+	}
+	if !testWaitUntil(time.Second, time.Millisecond, func() bool { return completed.Load() > baseline }) {
+		t.Fatalf("workers must keep completing requests while discovery refreshes")
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	wg.Wait()
 	close(errCh)
 	for err := range errCh {
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	}
-	require.Positive(t, completed.Load())
+	if completed.Load() <= 0 {
+		t.Fatalf("got %v, want positive", completed.Load())
+	}
 	_, closedErr := c.topology.allNodes()
-	require.ErrorIs(t, closedErr, ErrClientClosed)
+	if !errors.Is(closedErr, ErrClientClosed) {
+		t.Fatalf("got error %v, want %v", closedErr, ErrClientClosed)
+	}
 	for _, p := range initial.nodes {
 		requirePoolClosed(t, p.pool)
 	}
@@ -1053,7 +1410,9 @@ func TestClientDiscoveryConcurrentRequestsBroadcastAndClose(t *testing.T) {
 
 func TestClientRequestCancellationCancelsSASLHandshake(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	defer func() { _ = l.Close() }()
 	started := make(chan struct{})
 	serverDone := make(chan struct{})
@@ -1072,9 +1431,15 @@ func TestClientRequestCancellationCancelsSASLHandshake(t *testing.T) {
 		_, _ = io.Copy(io.Discard, cn) // Stall authentication until the request is canceled.
 	}()
 	cc, err := New(l.Addr().String(), WithSASL("user", "password"))
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	c := cc.(*client)
-	t.Cleanup(func() { require.NoError(t, c.Close()) })
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -1087,7 +1452,9 @@ func TestClientRequestCancellationCancelsSASLHandshake(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got error %v, want %v", err, context.Canceled)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("request cancellation did not cancel authentication")
 	}
@@ -1109,8 +1476,12 @@ func TestClientStorageCommands(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw := newTestConn([]byte("STORED\r\n"))
-			require.NoError(t, test.call(clientWithConn(t, raw)))
-			require.Equal(t, [][]byte{[]byte(test.wire)}, raw.writes)
+			if err := test.call(clientWithConn(t, raw)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(raw.writes, [][]byte{[]byte(test.wire)}) {
+				t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte(test.wire)})
+			}
 		})
 	}
 }
@@ -1127,8 +1498,12 @@ func TestClientStatusCommands(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw := newTestConn([]byte(test.response))
-			require.NoError(t, test.call(clientWithConn(t, raw)))
-			require.Equal(t, [][]byte{[]byte(test.wire)}, raw.writes)
+			if err := test.call(clientWithConn(t, raw)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(raw.writes, [][]byte{[]byte(test.wire)}) {
+				t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte(test.wire)})
+			}
 		})
 	}
 }
@@ -1144,9 +1519,15 @@ func TestClientArithmeticCommands(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			raw := newTestConn([]byte("12\r\n"))
 			value, err := test.call(clientWithConn(t, raw))
-			require.NoError(t, err)
-			require.Equal(t, uint64(12), value)
-			require.Equal(t, [][]byte{[]byte(test.name + " key 3\r\n")}, raw.writes)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(value, uint64(12)) {
+				t.Fatalf("got %#v, want %#v", value, uint64(12))
+			}
+			if !reflect.DeepEqual(raw.writes, [][]byte{[]byte(test.name + " key 3\r\n")}) {
+				t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte(test.name + " key 3\r\n")})
+			}
 		})
 	}
 }
@@ -1176,23 +1557,41 @@ func TestClientRetrievalRoutesByFirstKey(t *testing.T) {
 			clientView(c).nodes[*a].pool.createConn = func(context.Context) (memcachedConn, error) { return nil, fmt.Errorf("routed to wrong node") }
 			clientView(c).nodes[*b].pool.createConn = func(context.Context) (memcachedConn, error) { return raw, nil }
 			items, err := test.call(c)
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			wantCount := 1
 			if test.cmd == "gets" || test.cmd == "gats" {
 				wantCount = 2
 			}
-			require.Len(t, items, wantCount)
+			if len(items) != wantCount {
+				t.Fatalf("got len=%d, want %d", len(items), wantCount)
+			}
 			for i, item := range items {
-				require.NotNil(t, item)
-				require.Equal(t, []byte("value"), item.Value)
-				require.Equal(t, uint32(7), item.Flags)
+				if item == nil {
+					t.Fatalf("got nil, want non-nil")
+				}
+				if !reflect.DeepEqual(item.Value, []byte("value")) {
+					t.Fatalf("got %#v, want %#v", item.Value, []byte("value"))
+				}
+				if !reflect.DeepEqual(item.Flags, uint32(7)) {
+					t.Fatalf("got %#v, want %#v", item.Flags, uint32(7))
+				}
 				if wantCount == 2 {
-					require.Equal(t, uint64(42+i), item.CAS)
+					if !reflect.DeepEqual(item.CAS, uint64(42+i)) {
+						t.Fatalf("got %#v, want %#v", item.CAS, uint64(42+i))
+					}
 				}
 			}
-			require.Equal(t, test.cmd, string(cmd))
-			require.Equal(t, "first", string(key))
-			require.Equal(t, [][]byte{[]byte(test.wire)}, raw.writes)
+			if !reflect.DeepEqual(string(cmd), test.cmd) {
+				t.Fatalf("got %#v, want %#v", string(cmd), test.cmd)
+			}
+			if !reflect.DeepEqual(string(key), "first") {
+				t.Fatalf("got %#v, want %#v", string(key), "first")
+			}
+			if !reflect.DeepEqual(raw.writes, [][]byte{[]byte(test.wire)}) {
+				t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte(test.wire)})
+			}
 		})
 	}
 }
@@ -1201,15 +1600,29 @@ func TestClientRetrievalMissingAndEmptyKeys(t *testing.T) {
 	raw := newTestConn([]byte("END\r\n"))
 	c := clientWithConn(t, raw)
 	item, err := c.Get(t.Context(), "missing")
-	require.ErrorIs(t, err, ErrNotFound)
-	require.Nil(t, item)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("got error %v, want %v", err, ErrNotFound)
+	}
+	if item != nil {
+		t.Fatalf("got %#v, want nil", item)
+	}
 	items, err := c.Gets(t.Context())
-	require.NoError(t, err)
-	require.Empty(t, items)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !testIsEmpty(items) {
+		t.Fatalf("got non-empty %#v", items)
+	}
 	items, err = c.GetAndTouches(t.Context(), time.Minute)
-	require.NoError(t, err)
-	require.Empty(t, items)
-	require.Len(t, raw.writes, 1, "empty key lists do not send a request")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !testIsEmpty(items) {
+		t.Fatalf("got non-empty %#v", items)
+	}
+	if len(raw.writes) != 1 {
+		t.Fatalf("empty key lists do not send a request: got len=%d, want %d", len(raw.writes), 1)
+	}
 }
 
 func TestClientMetaCommands(t *testing.T) {
@@ -1232,9 +1645,15 @@ func TestClientMetaCommands(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			raw := newTestConn([]byte(test.response))
 			item, err := test.call(clientWithConn(t, raw))
-			require.NoError(t, err)
-			require.Equal(t, &test.want, item)
-			require.Equal(t, [][]byte{[]byte(test.wire)}, raw.writes)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(item, &test.want) {
+				t.Fatalf("got %#v, want %#v", item, &test.want)
+			}
+			if !reflect.DeepEqual(raw.writes, [][]byte{[]byte(test.wire)}) {
+				t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte(test.wire)})
+			}
 		})
 	}
 }
@@ -1243,17 +1662,31 @@ func TestClientDebugAndStats(t *testing.T) {
 	t.Run("debug", func(t *testing.T) {
 		raw := newTestConn([]byte("ME key exp=-1 la=2 cas=42 fetch=yes cls=1 size=65\r\n"))
 		item, err := clientWithConn(t, raw).MetaDebug(t.Context(), []byte("key"))
-		require.NoError(t, err)
-		require.Equal(t, &MetaItemDebug{Key: []byte("key"), TTL: -1, LastAssessTime: 2, CAS: 42, HitBefore: true, SlabClassID: 1, Size: 65}, item)
-		require.Equal(t, [][]byte{[]byte("me key\r\n")}, raw.writes)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(item, &MetaItemDebug{Key: []byte("key"), TTL: -1, LastAssessTime: 2, CAS: 42, HitBefore: true, SlabClassID: 1, Size: 65}) {
+			t.Fatalf("got %#v, want %#v", item, &MetaItemDebug{Key: []byte("key"), TTL: -1, LastAssessTime: 2, CAS: 42, HitBefore: true, SlabClassID: 1, Size: 65})
+		}
+		if !reflect.DeepEqual(raw.writes, [][]byte{[]byte("me key\r\n")}) {
+			t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte("me key\r\n")})
+		}
 	})
 	t.Run("stats", func(t *testing.T) {
 		raw := newTestConn([]byte("STAT pid 42\r\nSTAT version 1.6.37\r\nEND\r\n"))
 		stats, err := clientWithConn(t, raw).Stats(t.Context())
-		require.NoError(t, err)
-		require.Equal(t, int64(42), stats.PID)
-		require.Equal(t, "1.6.37", stats.Version)
-		require.Equal(t, [][]byte{[]byte("stats\r\n")}, raw.writes)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(stats.PID, int64(42)) {
+			t.Fatalf("got %#v, want %#v", stats.PID, int64(42))
+		}
+		if !reflect.DeepEqual(stats.Version, "1.6.37") {
+			t.Fatalf("got %#v, want %#v", stats.Version, "1.6.37")
+		}
+		if !reflect.DeepEqual(raw.writes, [][]byte{[]byte("stats\r\n")}) {
+			t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte("stats\r\n")})
+		}
 	})
 }
 
@@ -1269,7 +1702,9 @@ func TestClientCommandResponseErrors(t *testing.T) {
 		{"debug miss", "EN\r\n", func(c *client) error { _, err := c.MetaDebug(t.Context(), []byte("key")); return err }, ErrNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			require.ErrorIs(t, test.call(clientWithConn(t, newTestConn([]byte(test.response)))), test.wantErr)
+			if !errors.Is(test.call(clientWithConn(t, newTestConn([]byte(test.response)))), test.wantErr) {
+				t.Fatalf("got error %v, want %v", test.call(clientWithConn(t, newTestConn([]byte(test.response)))), test.wantErr)
+			}
 		})
 	}
 }
@@ -1279,15 +1714,27 @@ func TestClientCodecTransformsValuesAndFlags(t *testing.T) {
 		return testCodec{
 			Codec: memcodec.Noop,
 			encode: func(key, value []byte, flags uint32) ([]byte, uint32, error) {
-				require.Equal(t, []byte("key"), key)
-				require.Equal(t, []byte("value"), value)
-				require.Equal(t, uint32(7), flags)
+				if !reflect.DeepEqual(key, []byte("key")) {
+					t.Fatalf("got %#v, want %#v", key, []byte("key"))
+				}
+				if !reflect.DeepEqual(value, []byte("value")) {
+					t.Fatalf("got %#v, want %#v", value, []byte("value"))
+				}
+				if !reflect.DeepEqual(flags, uint32(7)) {
+					t.Fatalf("got %#v, want %#v", flags, uint32(7))
+				}
 				return []byte("wire"), 99, nil
 			},
 			decode: func(key, value []byte, flags uint32) ([]byte, uint32, error) {
-				require.Equal(t, []byte("key"), key)
-				require.Equal(t, []byte("wire"), value)
-				require.Equal(t, uint32(99), flags)
+				if !reflect.DeepEqual(key, []byte("key")) {
+					t.Fatalf("got %#v, want %#v", key, []byte("key"))
+				}
+				if !reflect.DeepEqual(value, []byte("wire")) {
+					t.Fatalf("got %#v, want %#v", value, []byte("wire"))
+				}
+				if !reflect.DeepEqual(flags, uint32(99)) {
+					t.Fatalf("got %#v, want %#v", flags, uint32(99))
+				}
 				return []byte("value"), 7, nil
 			},
 		}
@@ -1301,11 +1748,19 @@ func TestClientCodecTransformsValuesAndFlags(t *testing.T) {
 			return []byte("VALUE key 99 4\r\nwire\r\nEND\r\n"), nil
 		}
 		c := clientWithConn(t, raw, WithCodec(newCodec(t)))
-		require.NoError(t, c.Set(t.Context(), "key", []byte("value"), 7, 0))
+		if err := c.Set(t.Context(), "key", []byte("value"), 7, 0); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		item, err := c.Get(t.Context(), "key")
-		require.NoError(t, err)
-		require.Equal(t, &Item{Key: "key", Value: []byte("value"), Flags: 7}, item)
-		require.Equal(t, [][]byte{[]byte("set key 99 0 4\r\nwire\r\n"), []byte("get key\r\n")}, raw.writes)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(item, &Item{Key: "key", Value: []byte("value"), Flags: 7}) {
+			t.Fatalf("got %#v, want %#v", item, &Item{Key: "key", Value: []byte("value"), Flags: 7})
+		}
+		if !reflect.DeepEqual(raw.writes, [][]byte{[]byte("set key 99 0 4\r\nwire\r\n"), []byte("get key\r\n")}) {
+			t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte("set key 99 0 4\r\nwire\r\n"), []byte("get key\r\n")})
+		}
 	})
 	t.Run("meta", func(t *testing.T) {
 		raw := newTestConn()
@@ -1317,13 +1772,25 @@ func TestClientCodecTransformsValuesAndFlags(t *testing.T) {
 		}
 		c := clientWithConn(t, raw, WithCodec(newCodec(t)))
 		stored, err := c.MetaSet(t.Context(), []byte("key"), []byte("value"), MetaSetFlagClientFlags(7))
-		require.NoError(t, err)
-		require.Equal(t, uint32(7), stored.Flags)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(stored.Flags, uint32(7)) {
+			t.Fatalf("got %#v, want %#v", stored.Flags, uint32(7))
+		}
 		item, err := c.MetaGet(t.Context(), []byte("key"), MetaGetFlagReturnValue())
-		require.NoError(t, err)
-		require.Equal(t, []byte("value"), item.Value)
-		require.Equal(t, uint32(7), item.Flags)
-		require.Equal(t, [][]byte{[]byte("ms key 4 F99\r\nwire\r\n"), []byte("mg key f v\r\n")}, raw.writes)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(item.Value, []byte("value")) {
+			t.Fatalf("got %#v, want %#v", item.Value, []byte("value"))
+		}
+		if !reflect.DeepEqual(item.Flags, uint32(7)) {
+			t.Fatalf("got %#v, want %#v", item.Flags, uint32(7))
+		}
+		if !reflect.DeepEqual(raw.writes, [][]byte{[]byte("ms key 4 F99\r\nwire\r\n"), []byte("mg key f v\r\n")}) {
+			t.Fatalf("got %#v, want %#v", raw.writes, [][]byte{[]byte("ms key 4 F99\r\nwire\r\n"), []byte("mg key f v\r\n")})
+		}
 	})
 }
 
@@ -1351,17 +1818,29 @@ func TestClientEmitsMetricsForFailedInitialization(t *testing.T) {
 		})
 		c, err := NewWithContext(t.Context(), "http://directory.example/nodes",
 			WithResolver(r), WithTelemetry(telemetry.WithMeterProvider(meter.Provider())))
-		require.ErrorIs(t, err, failure)
-		require.Nil(t, c)
-		require.Equal(t, []float64{1}, meter.Values("memcached.discovery.resolve.calls"))
-		require.Equal(t, []float64{1}, meter.Values("memcached.discovery.resolve.errors"))
-		require.Equal(t, []float64{0.1}, meter.Values("memcached.discovery.resolve.duration"))
+		if !errors.Is(err, failure) {
+			t.Fatalf("got error %v, want %v", err, failure)
+		}
+		if c != nil {
+			t.Fatalf("got %#v, want nil", c)
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.calls"), []float64{1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.calls"), []float64{1})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.errors"), []float64{1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.errors"), []float64{1})
+		}
+		if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.duration"), []float64{0.1}) {
+			t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.duration"), []float64{0.1})
+		}
 		for _, name := range []string{
 			"memcached.discovery.resolve.last_success",
 			"memcached.topology.nodes",
 			"memcached.topology.generation",
 		} {
-			require.Empty(t, meter.Values(name), "failed initialization must not emit %s", name)
+			if !testIsEmpty(meter.Values(name)) {
+				t.Fatalf("failed initialization must not emit %s", name)
+			}
 		}
 	})
 }
@@ -1374,7 +1853,9 @@ func TestMemcachedIntegration(t *testing.T) {
 		t.Skip("set MEMCACHED_TEST_ADDR to run against a dedicated Memcached endpoint (host:port)")
 	}
 	_, _, err := net.SplitHostPort(addr)
-	require.NoError(t, err, "MEMCACHED_TEST_ADDR must contain a single host:port")
+	if err != nil {
+		t.Fatalf("MEMCACHED_TEST_ADDR must contain a single host:port: %v", err)
+	}
 
 	c := newIntegrationClient(t, addr)
 	prefix := "memcached-integration-" + rand.Text()
@@ -1396,73 +1877,149 @@ func TestMemcachedIntegration(t *testing.T) {
 		first, second := key(t, "classic-first"), key(t, "classic-second")
 		const flags = uint32(0x12345678)
 		_, err := c.Get(ctx, first)
-		require.ErrorIs(t, err, ErrNotFound)
-		require.NoError(t, c.Set(ctx, first, []byte("middle"), flags, 10*time.Minute))
-		require.ErrorIs(t, c.Add(ctx, first, []byte("wrong"), flags, 0), ErrNotStored)
-		require.NoError(t, c.Replace(ctx, first, []byte("value"), flags, 10*time.Minute))
-		require.NoError(t, c.Prepend(ctx, first, []byte("before-"), flags, 0))
-		require.NoError(t, c.Append(ctx, first, []byte("-after"), flags, 0))
-		require.NoError(t, c.Add(ctx, second, []byte("second"), flags, 10*time.Minute))
+		if !errors.Is(err, ErrNotFound) {
+			t.Fatalf("got error %v, want %v", err, ErrNotFound)
+		}
+		if err := c.Set(ctx, first, []byte("middle"), flags, 10*time.Minute); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !errors.Is(c.Add(ctx, first, []byte("wrong"), flags, 0), ErrNotStored) {
+			t.Fatalf("got error %v, want %v", c.Add(ctx, first, []byte("wrong"), flags, 0), ErrNotStored)
+		}
+		if err := c.Replace(ctx, first, []byte("value"), flags, 10*time.Minute); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := c.Prepend(ctx, first, []byte("before-"), flags, 0); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := c.Append(ctx, first, []byte("-after"), flags, 0); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := c.Add(ctx, second, []byte("second"), flags, 10*time.Minute); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		values := map[string][]byte{first: []byte("before-value-after"), second: []byte("second")}
 		assertItems := func(items []*Item, withCAS bool) {
 			t.Helper()
-			require.Len(t, items, len(values))
+			if len(items) != len(values) {
+				t.Fatalf("got len=%d, want %d", len(items), len(values))
+			}
 			seen := make(map[string]bool)
 			for _, item := range items {
-				require.NotNil(t, item)
-				require.Contains(t, values, item.Key)
-				require.False(t, seen[item.Key], "duplicate result key")
+				if item == nil {
+					t.Fatalf("got nil, want non-nil")
+				}
+				if _, ok := values[item.Key]; !ok {
+					t.Fatalf("%v does not contain %v", values, item.Key)
+				}
+				if seen[item.Key] {
+					t.Fatalf("duplicate result key")
+				}
 				seen[item.Key] = true
-				require.Equal(t, values[item.Key], item.Value)
-				require.Equal(t, flags, item.Flags)
+				if !reflect.DeepEqual(item.Value, values[item.Key]) {
+					t.Fatalf("got %#v, want %#v", item.Value, values[item.Key])
+				}
+				if !reflect.DeepEqual(item.Flags, flags) {
+					t.Fatalf("got %#v, want %#v", item.Flags, flags)
+				}
 				if withCAS {
-					require.NotZero(t, item.CAS)
+					if item.CAS == 0 {
+						t.Fatalf("got zero CAS")
+					}
 				}
 			}
 		}
 		item, err := c.Get(ctx, first)
-		require.NoError(t, err)
-		require.Equal(t, values[first], item.Value)
-		require.Equal(t, flags, item.Flags)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(item.Value, values[first]) {
+			t.Fatalf("got %#v, want %#v", item.Value, values[first])
+		}
+		if !reflect.DeepEqual(item.Flags, flags) {
+			t.Fatalf("got %#v, want %#v", item.Flags, flags)
+		}
 		items, err := c.Gets(ctx, first, second)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		assertItems(items, true)
 
 		item, err = c.GetAndTouch(ctx, 5*time.Minute, first)
-		require.NoError(t, err)
-		require.Equal(t, values[first], item.Value)
-		require.Equal(t, flags, item.Flags)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(item.Value, values[first]) {
+			t.Fatalf("got %#v, want %#v", item.Value, values[first])
+		}
+		if !reflect.DeepEqual(item.Flags, flags) {
+			t.Fatalf("got %#v, want %#v", item.Flags, flags)
+		}
 		meta, err := c.MetaGet(ctx, []byte(first), MetaGetFlagReturnTTL())
-		require.NoError(t, err)
-		require.InDelta(t, 300, meta.TTL, 10, "gat must update the server expiration")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if math.Abs(float64(meta.TTL)-float64(300)) > float64(10) {
+			t.Fatalf("gat must update the server expiration: got %v, want %v ± %v", meta.TTL, 300, 10)
+		}
 		items, err = c.GetAndTouches(ctx, 4*time.Minute, first, second)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		assertItems(items, true)
 		for _, k := range []string{first, second} {
 			meta, err = c.MetaGet(ctx, []byte(k), MetaGetFlagReturnTTL())
-			require.NoError(t, err)
-			require.InDelta(t, 240, meta.TTL, 10, "gats must update each server expiration")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if math.Abs(float64(meta.TTL)-float64(240)) > float64(10) {
+				t.Fatalf("gats must update each server expiration: got %v, want %v ± %v", meta.TTL, 240, 10)
+			}
 		}
 
 		cas := items[0].CAS
-		require.NoError(t, c.Cas(ctx, items[0].Key, []byte("updated"), flags, time.Minute, cas))
-		require.ErrorIs(t, c.Cas(ctx, items[0].Key, []byte("stale"), flags, time.Minute, cas), ErrExists)
+		if err := c.Cas(ctx, items[0].Key, []byte("updated"), flags, time.Minute, cas); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !errors.Is(c.Cas(ctx, items[0].Key, []byte("stale"), flags, time.Minute, cas), ErrExists) {
+			t.Fatalf("got error %v, want %v", c.Cas(ctx, items[0].Key, []byte("stale"), flags, time.Minute, cas), ErrExists)
+		}
 		item, err = c.Get(ctx, items[0].Key)
-		require.NoError(t, err)
-		require.Equal(t, []byte("updated"), item.Value)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(item.Value, []byte("updated")) {
+			t.Fatalf("got %#v, want %#v", item.Value, []byte("updated"))
+		}
 
 		counter := key(t, "classic-counter")
-		require.NoError(t, c.Set(ctx, counter, []byte("10"), 0, time.Minute))
+		if err := c.Set(ctx, counter, []byte("10"), 0, time.Minute); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		n, err := c.Incr(ctx, counter, 7)
-		require.NoError(t, err)
-		require.EqualValues(t, 17, n)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(n, 17) {
+			t.Fatalf("got %#v, want %#v", n, 17)
+		}
 		n, err = c.Decr(ctx, counter, 20)
-		require.NoError(t, err)
-		require.Zero(t, n, "decrement must saturate at zero")
-		require.NoError(t, c.Delete(ctx, first))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !testIsZero(n) {
+			t.Fatalf("decrement must saturate at zero: got non-zero %#v", n)
+		}
+		if err := c.Delete(ctx, first); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		_, err = c.Get(ctx, first)
-		require.ErrorIs(t, err, ErrNotFound)
-		require.ErrorIs(t, c.Delete(ctx, first), ErrNotFound)
+		if !errors.Is(err, ErrNotFound) {
+			t.Fatalf("got error %v, want %v", err, ErrNotFound)
+		}
+		if !errors.Is(c.Delete(ctx, first), ErrNotFound) {
+			t.Fatalf("got error %v, want %v", c.Delete(ctx, first), ErrNotFound)
+		}
 	})
 
 	t.Run("meta", func(t *testing.T) {
@@ -1471,24 +2028,52 @@ func TestMemcachedIntegration(t *testing.T) {
 		value := []byte("meta value")
 		const flags = uint32(0x23456789)
 		stored, err := c.MetaSet(ctx, k, value, MetaSetFlagClientFlags(flags), MetaSetFlagReturnKey(), MetaSetFlagReturnCAS())
-		require.NoError(t, err)
-		require.Equal(t, k, stored.Key)
-		require.Equal(t, flags, stored.Flags)
-		require.NotZero(t, stored.CAS)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(stored.Key, k) {
+			t.Fatalf("got %#v, want %#v", stored.Key, k)
+		}
+		if !reflect.DeepEqual(stored.Flags, flags) {
+			t.Fatalf("got %#v, want %#v", stored.Flags, flags)
+		}
+		if stored.CAS == 0 {
+			t.Fatalf("got zero CAS")
+		}
 		item, err := c.MetaGet(ctx, k, MetaGetFlagReturnValue(), MetaGetFlagReturnClientFlags(),
 			MetaGetFlagReturnCAS(), MetaGetFlagReturnKey(), MetaGetFlagReturnSize(), MetaGetFlagReturnTTL(), MetaGetFlagOpaque(42))
-		require.NoError(t, err)
-		require.Equal(t, k, item.Key)
-		require.Equal(t, value, item.Value)
-		require.Equal(t, flags, item.Flags)
-		require.Equal(t, stored.CAS, item.CAS)
-		require.EqualValues(t, len(value), item.Size)
-		require.EqualValues(t, -1, item.TTL)
-		require.EqualValues(t, 42, item.Opaque)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(item.Key, k) {
+			t.Fatalf("got %#v, want %#v", item.Key, k)
+		}
+		if !reflect.DeepEqual(item.Value, value) {
+			t.Fatalf("got %#v, want %#v", item.Value, value)
+		}
+		if !reflect.DeepEqual(item.Flags, flags) {
+			t.Fatalf("got %#v, want %#v", item.Flags, flags)
+		}
+		if !reflect.DeepEqual(item.CAS, stored.CAS) {
+			t.Fatalf("got %#v, want %#v", item.CAS, stored.CAS)
+		}
+		if !reflect.DeepEqual(item.Size, len(value)) {
+			t.Fatalf("got %#v, want %#v", item.Size, len(value))
+		}
+		if !reflect.DeepEqual(item.TTL, -1) {
+			t.Fatalf("got %#v, want %#v", item.TTL, -1)
+		}
+		if !reflect.DeepEqual(item.Opaque, 42) {
+			t.Fatalf("got %#v, want %#v", item.Opaque, 42)
+		}
 		_, err = c.MetaDelete(ctx, k)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		_, err = c.MetaGet(ctx, k, MetaGetFlagReturnValue())
-		require.ErrorIs(t, err, ErrNotFound)
+		if !errors.Is(err, ErrNotFound) {
+			t.Fatalf("got error %v, want %v", err, ErrNotFound)
+		}
 	})
 
 	t.Run("meta modes", func(t *testing.T) {
@@ -1508,13 +2093,21 @@ func TestMemcachedIntegration(t *testing.T) {
 				ctx := t.Context()
 				k := key(t, "meta-mode-"+tt.name)
 				if tt.initial != "" {
-					require.NoError(t, c.Set(ctx, k, []byte(tt.initial), 0, time.Minute))
+					if err := c.Set(ctx, k, []byte(tt.initial), 0, time.Minute); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 				}
 				_, err := c.MetaSet(ctx, []byte(k), []byte("bar"), MetaSetFlagModeSwitch(tt.mode))
-				require.NoError(t, err)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				item, err := c.Get(ctx, k)
-				require.NoError(t, err)
-				require.Equal(t, []byte(tt.want), item.Value)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !reflect.DeepEqual(item.Value, []byte(tt.want)) {
+					t.Fatalf("got %#v, want %#v", item.Value, []byte(tt.want))
+				}
 			})
 		}
 	})
@@ -1522,59 +2115,111 @@ func TestMemcachedIntegration(t *testing.T) {
 	t.Run("compression", func(t *testing.T) {
 		ctx := t.Context()
 		codec, err := memcodec.NewCompressCodec(memcodec.CompressionAlgorithmSnappy, 1, 0)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		compressed := newIntegrationClient(t, addr, WithCodec(codec))
 		first, second := key(t, "compressed-first"), key(t, "compressed-second")
 		value := bytes.Repeat([]byte("hello compression "), 64)
 		const flags = uint32(0x1234)
 		for _, k := range []string{first, second} {
-			require.NoError(t, compressed.Set(ctx, k, value, flags, time.Minute))
+			if err := compressed.Set(ctx, k, value, flags, time.Minute); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 		}
 		raw, err := c.Get(ctx, first)
-		require.NoError(t, err)
-		require.True(t, memcodec.IsCompressed(raw.Flags))
-		require.Equal(t, flags, memcodec.AppFlags(raw.Flags))
-		require.Less(t, len(raw.Value), len(value), "the daemon must store compressed bytes")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !memcodec.IsCompressed(raw.Flags) {
+			t.Fatalf("got false, want true")
+		}
+		if !reflect.DeepEqual(memcodec.AppFlags(raw.Flags), flags) {
+			t.Fatalf("got %#v, want %#v", memcodec.AppFlags(raw.Flags), flags)
+		}
+		if !(len(raw.Value) < len(value)) {
+			t.Fatalf("the daemon must store compressed bytes: got %v >= %v", len(raw.Value), len(value))
+		}
 		assertItem := func(item *Item) {
 			t.Helper()
-			require.NotNil(t, item)
-			require.Equal(t, value, item.Value)
-			require.Equal(t, flags, item.Flags)
+			if item == nil {
+				t.Fatalf("got nil, want non-nil")
+			}
+			if !reflect.DeepEqual(item.Value, value) {
+				t.Fatalf("got %#v, want %#v", item.Value, value)
+			}
+			if !reflect.DeepEqual(item.Flags, flags) {
+				t.Fatalf("got %#v, want %#v", item.Flags, flags)
+			}
 		}
 		item, err := compressed.Get(ctx, first)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		assertItem(item)
 		items, err := compressed.Gets(ctx, first, second)
-		require.NoError(t, err)
-		require.Len(t, items, 2)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(items) != 2 {
+			t.Fatalf("got len=%d, want %d", len(items), 2)
+		}
 		for _, item := range items {
 			assertItem(item)
-			require.NotZero(t, item.CAS)
+			if item.CAS == 0 {
+				t.Fatalf("got zero CAS")
+			}
 		}
 		item, err = compressed.GetAndTouch(ctx, time.Minute, first)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		assertItem(item)
 		items, err = compressed.GetAndTouches(ctx, time.Minute, first, second)
-		require.NoError(t, err)
-		require.Len(t, items, 2)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(items) != 2 {
+			t.Fatalf("got len=%d, want %d", len(items), 2)
+		}
 		for _, item := range items {
 			assertItem(item)
-			require.NotZero(t, item.CAS)
+			if item.CAS == 0 {
+				t.Fatalf("got zero CAS")
+			}
 		}
 
 		metaKey := []byte(key(t, "compressed-meta"))
 		stored, err := compressed.MetaSet(ctx, metaKey, value, MetaSetFlagClientFlags(flags))
-		require.NoError(t, err)
-		require.Equal(t, flags, stored.Flags)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(stored.Flags, flags) {
+			t.Fatalf("got %#v, want %#v", stored.Flags, flags)
+		}
 		rawMeta, err := c.MetaGet(ctx, metaKey, MetaGetFlagReturnValue(), MetaGetFlagReturnClientFlags())
-		require.NoError(t, err)
-		require.True(t, memcodec.IsCompressed(rawMeta.Flags))
-		require.Equal(t, flags, memcodec.AppFlags(rawMeta.Flags))
-		require.Less(t, len(rawMeta.Value), len(value))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !memcodec.IsCompressed(rawMeta.Flags) {
+			t.Fatalf("got false, want true")
+		}
+		if !reflect.DeepEqual(memcodec.AppFlags(rawMeta.Flags), flags) {
+			t.Fatalf("got %#v, want %#v", memcodec.AppFlags(rawMeta.Flags), flags)
+		}
+		if !(len(rawMeta.Value) < len(value)) {
+			t.Fatalf("got %v >= %v", len(rawMeta.Value), len(value))
+		}
 		meta, err := compressed.MetaGet(ctx, metaKey, MetaGetFlagReturnValue())
-		require.NoError(t, err)
-		require.Equal(t, value, meta.Value)
-		require.Equal(t, flags, meta.Flags, "codec flags must be fetched even when callers do not request them")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(meta.Value, value) {
+			t.Fatalf("got %#v, want %#v", meta.Value, value)
+		}
+		if !reflect.DeepEqual(meta.Flags, flags) {
+			t.Fatalf("codec flags must be fetched even when callers do not request them: got %#v, want %#v", meta.Flags, flags)
+		}
 	})
 
 	t.Run("concurrent classic reads", func(t *testing.T) {
@@ -1583,7 +2228,9 @@ func TestMemcachedIntegration(t *testing.T) {
 		jobs := make([]func() error, 8)
 		for i := range jobs {
 			k := key(t, fmt.Sprintf("concurrent-read-%d", i))
-			require.NoError(t, c.Set(ctx, k, []byte(k), 0, time.Minute))
+			if err := c.Set(ctx, k, []byte(k), 0, time.Minute); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			jobs[i] = func() error {
 				for range 25 {
 					item, err := c.Get(ctx, k)
@@ -1610,7 +2257,9 @@ func TestMemcachedIntegration(t *testing.T) {
 		const flags = uint32(0x1234)
 		options := []MetaSetOption{MetaSetFlagClientFlags(flags), MetaSetFlagTTL(60), MetaSetFlagReturnKey(), MetaSetFlagReturnCAS()}
 		initial, err := c.MetaSet(ctx, []byte(k), value, options...)
-		require.NoError(t, err)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		runIntegrationWorkers(t,
 			func() error {
 				for range 32 {
@@ -1646,16 +2295,24 @@ func TestMemcachedIntegration(t *testing.T) {
 			},
 		)
 		item, err := c.Get(ctx, k)
-		require.NoError(t, err)
-		require.Equal(t, value, item.Value)
-		require.Equal(t, flags, item.Flags)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(item.Value, value) {
+			t.Fatalf("got %#v, want %#v", item.Value, value)
+		}
+		if !reflect.DeepEqual(item.Flags, flags) {
+			t.Fatalf("got %#v, want %#v", item.Flags, flags)
+		}
 	})
 }
 
 func newIntegrationClient(t *testing.T, addr string, options ...ClientOption) Client {
 	t.Helper()
 	c, err := New(addr, options...)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	t.Cleanup(func() {
 		if err := c.Close(); err != nil {
 			t.Errorf("close integration client: %v", err)
@@ -1691,12 +2348,18 @@ func newTestClient(t *testing.T, addrs []*resolver.Addr, opts ...ClientOption) *
 		return resolver.ResolveResult{Addrs: addrs, Generation: 1}, nil, nil
 	}))
 	cc, err := New("directory", append([]ClientOption{r}, opts...)...)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	c := cc.(*client)
 	for _, n := range c.topology.nodes {
 		n.pool.createConn = createTestConn
 	}
-	t.Cleanup(func() { require.NoError(t, c.Close()) })
+	t.Cleanup(func() {
+		if err := c.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	return c
 }
 
@@ -1713,17 +2376,27 @@ func clientView(c *client) topologySnapshot { return topologyView(c.topology) }
 func mustCompressCodec(t *testing.T, algorithm memcodec.Compression, threshold, level int) memcodec.CompressCodec {
 	t.Helper()
 	codec, err := memcodec.NewCompressCodec(algorithm, threshold, level)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	return codec
 }
 
 func TestClientWiresTopologyMetrics(t *testing.T) {
 	meter := &testutil.CaptureMeter{}
 	c := newTestClient(t, []*resolver.Addr{resolver.NewAddr("tcp", "cache:11211")}, WithTelemetry(telemetry.WithMeterProvider(meter.Provider())))
-	require.NotNil(t, c.metrics)
-	require.NotNil(t, c.topology.metrics)
-	require.Equal(t, []float64{1}, meter.Values("memcached.discovery.resolve.calls"))
-	require.Equal(t, []float64{1}, meter.Values("memcached.topology.nodes"))
+	if c.metrics == nil {
+		t.Fatalf("got nil, want non-nil")
+	}
+	if c.topology.metrics == nil {
+		t.Fatalf("got nil, want non-nil")
+	}
+	if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.calls"), []float64{1}) {
+		t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.calls"), []float64{1})
+	}
+	if !reflect.DeepEqual(meter.Values("memcached.topology.nodes"), []float64{1}) {
+		t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.nodes"), []float64{1})
+	}
 }
 
 func TestClientReusesInitializedMetricsForRequests(t *testing.T) {
@@ -1732,12 +2405,24 @@ func TestClientReusesInitializedMetricsForRequests(t *testing.T) {
 	c := clientWithConn(t, newTestConn([]byte("VERSION test\r\n")), WithTelemetry(telemetry.WithMeterProvider(provider)))
 
 	version, err := c.Version(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, "test", version)
-	require.Equal(t, []float64{1}, meter.Values("memcached.discovery.resolve.calls"))
-	require.Equal(t, []float64{1}, meter.Values("memcached.topology.nodes"))
-	require.Equal(t, []float64{1}, meter.Values("memcached.operation.calls"), "requests must retain successfully initialized metrics")
-	require.Equal(t, 1, meter.operationRegistrations)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(version, "test") {
+		t.Fatalf("got %#v, want %#v", version, "test")
+	}
+	if !reflect.DeepEqual(meter.Values("memcached.discovery.resolve.calls"), []float64{1}) {
+		t.Fatalf("got %#v, want %#v", meter.Values("memcached.discovery.resolve.calls"), []float64{1})
+	}
+	if !reflect.DeepEqual(meter.Values("memcached.topology.nodes"), []float64{1}) {
+		t.Fatalf("got %#v, want %#v", meter.Values("memcached.topology.nodes"), []float64{1})
+	}
+	if !reflect.DeepEqual(meter.Values("memcached.operation.calls"), []float64{1}) {
+		t.Fatalf("requests must retain successfully initialized metrics: got %#v, want %#v", meter.Values("memcached.operation.calls"), []float64{1})
+	}
+	if !reflect.DeepEqual(meter.operationRegistrations, 1) {
+		t.Fatalf("got %#v, want %#v", meter.operationRegistrations, 1)
+	}
 }
 
 // singleInitializationMeter rejects a second metrics construction, so a client

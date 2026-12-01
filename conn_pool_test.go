@@ -3,13 +3,13 @@ package memcached
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/stretchr/testify/require"
 )
 
 func TestConnPoolClose(t *testing.T) {
@@ -21,24 +21,50 @@ func TestConnPoolClose(t *testing.T) {
 				dials++
 				return raw, nil
 			})
-			t.Cleanup(func() { require.NoError(t, pool.close()) })
+			t.Cleanup(func() {
+				if err := pool.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			cn, err := pool.get(t.Context())
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if state == "idle" {
-				require.NoError(t, pool.put(cn))
+				if err := pool.put(cn); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			}
-			require.NoError(t, pool.close())
-			require.NoError(t, pool.close(), "closing the pool is idempotent")
+			if err := pool.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if err := pool.close(); err != nil {
+				t.Fatalf("closing the pool is idempotent: %v", err)
+			}
 			requirePoolClosed(t, pool)
-			require.Equal(t, 1, dials, "closed pools must not dial")
-			if state == "borrowed" {
-				require.Zero(t, raw.closes.Load(), "borrowed connections close when returned")
-				require.Equal(t, 1, pool.stats().TotalConns)
-				require.NoError(t, pool.put(cn))
+			if !reflect.DeepEqual(dials, 1) {
+				t.Fatalf("closed pools must not dial: got %#v, want %#v", dials, 1)
 			}
-			require.EqualValues(t, 1, raw.closes.Load())
-			require.Zero(t, pool.stats().TotalConns)
-			require.Zero(t, pool.stats().IdleConns)
+			if state == "borrowed" {
+				if !testIsZero(raw.closes.Load()) {
+					t.Fatalf("borrowed connections close when returned: got non-zero %#v", raw.closes.Load())
+				}
+				if !reflect.DeepEqual(pool.stats().TotalConns, 1) {
+					t.Fatalf("got %#v, want %#v", pool.stats().TotalConns, 1)
+				}
+				if err := pool.put(cn); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+			if !testEqualValues(raw.closes.Load(), 1) {
+				t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+			}
+			if !testIsZero(pool.stats().TotalConns) {
+				t.Fatalf("got non-zero %#v", pool.stats().TotalConns)
+			}
+			if !testIsZero(pool.stats().IdleConns) {
+				t.Fatalf("got non-zero %#v", pool.stats().IdleConns)
+			}
 		})
 	}
 }
@@ -56,12 +82,18 @@ func TestConnPoolGetInterruptedByClose(t *testing.T) {
 					}
 					return raw, nil
 				})
-				t.Cleanup(func() { require.NoError(t, pool.close()) })
+				t.Cleanup(func() {
+					if err := pool.close(); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+				})
 				var borrowed memcachedConn
 				if stage == "waiting for capacity" {
 					var err error
 					borrowed, err = pool.get(t.Context())
-					require.NoError(t, err)
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 				}
 				result := make(chan poolGetResult, 1)
 				go func() {
@@ -72,19 +104,33 @@ func TestConnPoolGetInterruptedByClose(t *testing.T) {
 					<-started
 				}
 				synctest.Wait()
-				require.Empty(t, result)
-				require.NoError(t, pool.close())
+				if !testIsEmpty(result) {
+					t.Fatalf("got non-empty %#v", result)
+				}
+				if err := pool.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				if stage == "dialing" {
 					close(proceed)
 				}
 				got := awaitPoolGet(t, result)
-				require.Nil(t, got.cn)
-				require.ErrorContains(t, got.err, "connection pool is closed")
-				if borrowed != nil {
-					require.NoError(t, pool.put(borrowed))
+				if got.cn != nil {
+					t.Fatalf("got %#v, want nil", got.cn)
 				}
-				require.EqualValues(t, 1, raw.closes.Load())
-				require.Zero(t, pool.stats().TotalConns)
+				if got.err == nil || !strings.Contains(got.err.Error(), "connection pool is closed") {
+					t.Fatalf("error %v does not contain %v", got.err, "connection pool is closed")
+				}
+				if borrowed != nil {
+					if err := pool.put(borrowed); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+				}
+				if !testEqualValues(raw.closes.Load(), 1) {
+					t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+				}
+				if !testIsZero(pool.stats().TotalConns) {
+					t.Fatalf("got non-zero %#v", pool.stats().TotalConns)
+				}
 			})
 		})
 	}
@@ -116,7 +162,11 @@ func TestConnPoolDialRetainsCapacityUntilCompletion(t *testing.T) {
 					}
 					return newTestConn(), nil
 				})
-				t.Cleanup(func() { require.NoError(t, pool.close()) })
+				t.Cleanup(func() {
+					if err := pool.close(); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+				})
 				first, second := make(chan poolGetResult, 1), make(chan poolGetResult, 1)
 				go func() {
 					cn, err := pool.get(t.Context())
@@ -128,23 +178,45 @@ func TestConnPoolDialRetainsCapacityUntilCompletion(t *testing.T) {
 					second <- poolGetResult{cn: cn, err: err}
 				}()
 				synctest.Wait()
-				require.EqualValues(t, 1, calls.Load(), "a pending dial retains the only connection slot")
-				require.Empty(t, second)
+				if !testEqualValues(calls.Load(), 1) {
+					t.Fatalf("a pending dial retains the only connection slot: got %#v, want %#v", calls.Load(), 1)
+				}
+				if !testIsEmpty(second) {
+					t.Fatalf("got non-empty %#v", second)
+				}
 				finish()
 				gotFirst := awaitPoolGet(t, first)
 				if test.firstErr != nil {
-					require.ErrorIs(t, gotFirst.err, test.firstErr)
-					require.Nil(t, gotFirst.cn)
+					if !errors.Is(gotFirst.err, test.firstErr) {
+						t.Fatalf("got error %v, want %v", gotFirst.err, test.firstErr)
+					}
+					if gotFirst.cn != nil {
+						t.Fatalf("got %#v, want nil", gotFirst.cn)
+					}
 				} else {
-					require.NoError(t, gotFirst.err)
-					require.NoError(t, pool.put(gotFirst.cn))
+					if gotFirst.err != nil {
+						t.Fatalf("unexpected error: %v", gotFirst.err)
+					}
+					if err := pool.put(gotFirst.cn); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 				}
 				gotSecond := awaitPoolGet(t, second)
-				require.NoError(t, gotSecond.err)
-				require.NotNil(t, gotSecond.cn)
-				require.NoError(t, pool.put(gotSecond.cn))
-				require.Equal(t, test.wantDials, calls.Load())
-				require.Equal(t, 1, pool.stats().TotalConns)
+				if gotSecond.err != nil {
+					t.Fatalf("unexpected error: %v", gotSecond.err)
+				}
+				if gotSecond.cn == nil {
+					t.Fatalf("got nil, want non-nil")
+				}
+				if err := pool.put(gotSecond.cn); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !testEqualValues(calls.Load(), test.wantDials) {
+					t.Fatalf("got %#v, want %#v", calls.Load(), test.wantDials)
+				}
+				if !reflect.DeepEqual(pool.stats().TotalConns, 1) {
+					t.Fatalf("got %#v, want %#v", pool.stats().TotalConns, 1)
+				}
 			})
 		})
 	}
@@ -156,20 +228,36 @@ func TestConnPoolPutReturnsCloseError(t *testing.T) {
 			pool := newConnPool(1, 2, 0, 0, func(context.Context) (memcachedConn, error) {
 				return newTestConn(), nil
 			})
-			t.Cleanup(func() { require.NoError(t, pool.close()) })
+			t.Cleanup(func() {
+				if err := pool.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			idle, err := pool.get(t.Context())
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			borrowed, err := pool.get(t.Context())
-			require.NoError(t, err)
-			require.NoError(t, pool.put(idle))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if err := pool.put(idle); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if reason == "pool closed" {
-				require.NoError(t, pool.close())
+				if err := pool.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			}
 			raw := borrowed.(*testConn)
 			closeErr := errors.New("connection close failed")
 			raw.closeErr = closeErr
-			require.ErrorIs(t, pool.put(borrowed), closeErr)
-			require.EqualValues(t, 1, raw.closes.Load())
+			if err := pool.put(borrowed); !errors.Is(err, closeErr) {
+				t.Fatalf("got error %v, want %v", err, closeErr)
+			}
+			if !testEqualValues(raw.closes.Load(), 1) {
+				t.Fatalf("got %#v, want %#v", raw.closes.Load(), 1)
+			}
 		})
 	}
 }
@@ -180,44 +268,86 @@ func TestConnPoolReusesReturnedConnections(t *testing.T) {
 		calls++
 		return newTestConn(), nil
 	})
-	t.Cleanup(func() { require.NoError(t, pool.close()) })
+	t.Cleanup(func() {
+		if err := pool.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	conns := make([]memcachedConn, 3)
 	for i := range conns {
 		cn, err := pool.get(t.Context())
-		require.NoError(t, err)
-		require.Same(t, pool, cn.getConnPool())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cn.getConnPool() != pool {
+			t.Fatalf("got %p, want %p", cn.getConnPool(), pool)
+		}
 		conns[i] = cn
 	}
-	require.Equal(t, 3, pool.stats().TotalConns)
-	require.Zero(t, pool.stats().IdleConns)
+	if !reflect.DeepEqual(pool.stats().TotalConns, 3) {
+		t.Fatalf("got %#v, want %#v", pool.stats().TotalConns, 3)
+	}
+	if !testIsZero(pool.stats().IdleConns) {
+		t.Fatalf("got non-zero %#v", pool.stats().IdleConns)
+	}
 	for _, cn := range conns {
-		require.NoError(t, pool.put(cn))
+		if err := pool.put(cn); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	}
 	stats := pool.stats()
-	require.Equal(t, 3, stats.TotalConns)
-	require.Equal(t, 3, stats.IdleConns)
-	require.Equal(t, 3, stats.MaxConns)
-	require.Equal(t, 3, stats.MaxIdle)
+	if !reflect.DeepEqual(stats.TotalConns, 3) {
+		t.Fatalf("got %#v, want %#v", stats.TotalConns, 3)
+	}
+	if !reflect.DeepEqual(stats.IdleConns, 3) {
+		t.Fatalf("got %#v, want %#v", stats.IdleConns, 3)
+	}
+	if !reflect.DeepEqual(stats.MaxConns, 3) {
+		t.Fatalf("got %#v, want %#v", stats.MaxConns, 3)
+	}
+	if !reflect.DeepEqual(stats.MaxIdle, 3) {
+		t.Fatalf("got %#v, want %#v", stats.MaxIdle, 3)
+	}
 	for _, want := range conns {
 		cn, err := pool.get(t.Context())
-		require.NoError(t, err)
-		require.Same(t, want, cn)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cn != want {
+			t.Fatalf("got %p, want %p", cn, want)
+		}
 	}
-	require.Equal(t, 3, calls, "reuse must not dial new connections")
-	require.NoError(t, pool.close())
+	if !reflect.DeepEqual(calls, 3) {
+		t.Fatalf("reuse must not dial new connections: got %#v, want %#v", calls, 3)
+	}
+	if err := pool.close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	for _, cn := range conns {
-		require.NoError(t, pool.put(cn))
+		if err := pool.put(cn); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	}
-	require.Zero(t, pool.stats().TotalConns)
+	if !testIsZero(pool.stats().TotalConns) {
+		t.Fatalf("got non-zero %#v", pool.stats().TotalConns)
+	}
 }
 
 func TestConnPoolReuseDoesNotAllocate(t *testing.T) {
 	pool := newConnPool(1, 1, 0, 0, createTestConn)
-	t.Cleanup(func() { require.NoError(t, pool.close()) })
+	t.Cleanup(func() {
+		if err := pool.close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	ctx := context.Background()
 	cn, err := pool.get(ctx)
-	require.NoError(t, err)
-	require.NoError(t, pool.put(cn))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := pool.put(cn); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 
 	allocs := testing.AllocsPerRun(100, func() {
 		cn, err := pool.get(ctx)
@@ -228,7 +358,9 @@ func TestConnPoolReuseDoesNotAllocate(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	require.Zero(t, allocs, "reusing an idle connection without waiters must not allocate")
+	if !testIsZero(allocs) {
+		t.Fatalf("reusing an idle connection without waiters must not allocate: got non-zero %#v", allocs)
+	}
 }
 
 func BenchmarkConnPoolReuse(b *testing.B) {
@@ -284,33 +416,59 @@ func TestConnPoolPutEnforcesMaxIdle(t *testing.T) {
 			pool := newConnPool(test.maxIdle, 3, 0, 0, func(context.Context) (memcachedConn, error) {
 				return newTestConn(), nil
 			})
-			t.Cleanup(func() { require.NoError(t, pool.close()) })
+			t.Cleanup(func() {
+				if err := pool.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			conns := make([]memcachedConn, 3)
 			for i := range conns {
 				cn, err := pool.get(t.Context())
-				require.NoError(t, err)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				conns[i] = cn
 			}
 			for _, cn := range conns {
-				require.NoError(t, pool.put(cn))
+				if err := pool.put(cn); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			}
 			stats := pool.stats()
-			require.Equal(t, test.wantIdle, stats.TotalConns)
-			require.Equal(t, test.wantIdle, stats.IdleConns)
-			require.Equal(t, test.wantClose, stats.maxIdleClosed)
+			if !reflect.DeepEqual(stats.TotalConns, test.wantIdle) {
+				t.Fatalf("got %#v, want %#v", stats.TotalConns, test.wantIdle)
+			}
+			if !reflect.DeepEqual(stats.IdleConns, test.wantIdle) {
+				t.Fatalf("got %#v, want %#v", stats.IdleConns, test.wantIdle)
+			}
+			if !reflect.DeepEqual(stats.maxIdleClosed, test.wantClose) {
+				t.Fatalf("got %#v, want %#v", stats.maxIdleClosed, test.wantClose)
+			}
 			for _, cn := range conns[test.wantIdle:] {
-				require.EqualValues(t, 1, cn.(*testConn).closes.Load())
+				if !testEqualValues(cn.(*testConn).closes.Load(), 1) {
+					t.Fatalf("got %#v, want %#v", cn.(*testConn).closes.Load(), 1)
+				}
 			}
 			for _, want := range conns[:test.wantIdle] {
 				cn, err := pool.get(t.Context())
-				require.NoError(t, err)
-				require.Same(t, want, cn)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if cn != want {
+					t.Fatalf("got %p, want %p", cn, want)
+				}
 			}
-			require.NoError(t, pool.close())
+			if err := pool.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			for _, cn := range conns[:test.wantIdle] {
-				require.NoError(t, pool.put(cn))
+				if err := pool.put(cn); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			}
-			require.Zero(t, pool.stats().TotalConns)
+			if !testIsZero(pool.stats().TotalConns) {
+				t.Fatalf("got non-zero %#v", pool.stats().TotalConns)
+			}
 		})
 	}
 }
@@ -327,9 +485,15 @@ func TestConnPoolGetWait(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				pool := newConnPool(1, 1, 0, 0, createTestConn)
-				t.Cleanup(func() { require.NoError(t, pool.close()) })
+				t.Cleanup(func() {
+					if err := pool.close(); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+				})
 				cn, err := pool.get(t.Context())
-				require.NoError(t, err)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				var ctx context.Context
 				var cancel context.CancelFunc
 				if test.wantErr == context.DeadlineExceeded {
@@ -344,10 +508,14 @@ func TestConnPoolGetWait(t *testing.T) {
 					result <- poolGetResult{cn, err}
 				}()
 				synctest.Wait()
-				require.Empty(t, result, "get must wait while the only connection is borrowed")
+				if !testIsEmpty(result) {
+					t.Fatalf("get must wait while the only connection is borrowed: got non-empty %#v", result)
+				}
 				switch test.wantErr {
 				case nil:
-					require.NoError(t, pool.put(cn))
+					if err := pool.put(cn); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 				case context.DeadlineExceeded:
 					time.Sleep(time.Second)
 				case context.Canceled:
@@ -355,21 +523,43 @@ func TestConnPoolGetWait(t *testing.T) {
 				}
 				got := awaitPoolGet(t, result)
 				if test.wantErr == nil {
-					require.NoError(t, got.err)
-					require.Same(t, cn, got.cn)
+					if got.err != nil {
+						t.Fatalf("unexpected error: %v", got.err)
+					}
+					if got.cn != cn {
+						t.Fatalf("got %p, want %p", got.cn, cn)
+					}
 				} else {
-					require.ErrorIs(t, got.err, test.wantErr)
-					require.Nil(t, got.cn)
+					if !errors.Is(got.err, test.wantErr) {
+						t.Fatalf("got error %v, want %v", got.err, test.wantErr)
+					}
+					if got.cn != nil {
+						t.Fatalf("got %#v, want nil", got.cn)
+					}
 					// An interrupted waiter must leave the borrowed connection reusable.
-					require.NoError(t, pool.put(cn))
+					if err := pool.put(cn); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 					reused, err := pool.get(t.Context())
-					require.NoError(t, err)
-					require.Same(t, cn, reused)
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+					if reused != cn {
+						t.Fatalf("got %p, want %p", reused, cn)
+					}
 				}
-				require.Equal(t, 1, pool.stats().TotalConns)
-				require.Zero(t, pool.stats().IdleConns)
-				require.NoError(t, pool.close())
-				require.NoError(t, pool.put(cn))
+				if !reflect.DeepEqual(pool.stats().TotalConns, 1) {
+					t.Fatalf("got %#v, want %#v", pool.stats().TotalConns, 1)
+				}
+				if !testIsZero(pool.stats().IdleConns) {
+					t.Fatalf("got non-zero %#v", pool.stats().IdleConns)
+				}
+				if err := pool.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if err := pool.put(cn); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			})
 		})
 	}
@@ -378,10 +568,16 @@ func TestConnPoolGetWait(t *testing.T) {
 func TestConnPoolWakesWaitersAfterCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pool := newConnPool(1, 1, 0, 0, createTestConn)
-		t.Cleanup(func() { require.NoError(t, pool.close()) })
+		t.Cleanup(func() {
+			if err := pool.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 		for range 2 {
 			owner, err := pool.get(t.Context())
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			canceled := make(chan poolGetResult, 1)
 			go func() {
@@ -397,20 +593,38 @@ func TestConnPoolWakesWaitersAfterCancellation(t *testing.T) {
 				}()
 			}
 			synctest.Wait()
-			require.Empty(t, results)
+			if !testIsEmpty(results) {
+				t.Fatalf("got non-empty %#v", results)
+			}
 			cancel()
 			got := awaitPoolGet(t, canceled)
-			require.ErrorIs(t, got.err, context.Canceled)
-			require.Nil(t, got.cn)
-			require.NoError(t, pool.put(owner))
+			if !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("got error %v, want %v", got.err, context.Canceled)
+			}
+			if got.cn != nil {
+				t.Fatalf("got %#v, want nil", got.cn)
+			}
+			if err := pool.put(owner); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			for range waiters {
 				got := awaitPoolGet(t, results)
-				require.NoError(t, got.err)
-				require.Same(t, owner, got.cn)
-				require.NoError(t, pool.put(got.cn))
+				if got.err != nil {
+					t.Fatalf("unexpected error: %v", got.err)
+				}
+				if got.cn != owner {
+					t.Fatalf("got %p, want %p", got.cn, owner)
+				}
+				if err := pool.put(got.cn); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 			}
-			require.Equal(t, 1, pool.stats().TotalConns)
-			require.Equal(t, 1, pool.stats().IdleConns)
+			if !reflect.DeepEqual(pool.stats().TotalConns, 1) {
+				t.Fatalf("got %#v, want %#v", pool.stats().TotalConns, 1)
+			}
+			if !reflect.DeepEqual(pool.stats().IdleConns, 1) {
+				t.Fatalf("got %#v, want %#v", pool.stats().IdleConns, 1)
+			}
 		}
 	})
 }
@@ -421,13 +635,23 @@ func TestConnPoolGetDialTimeout(t *testing.T) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		})
-		t.Cleanup(func() { require.NoError(t, pool.close()) })
+		t.Cleanup(func() {
+			if err := pool.close(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		cn, err := pool.get(ctx)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Nil(t, cn)
-		require.Zero(t, pool.stats().TotalConns, "failed dials must not consume connection capacity")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got error %v, want %v", err, context.DeadlineExceeded)
+		}
+		if cn != nil {
+			t.Fatalf("got %#v, want nil", cn)
+		}
+		if !testIsZero(pool.stats().TotalConns) {
+			t.Fatalf("failed dials must not consume connection capacity: got non-zero %#v", pool.stats().TotalConns)
+		}
 	})
 }
 
@@ -446,50 +670,92 @@ func TestConnPoolCleanerExpiresOnlyIdleConnections(t *testing.T) {
 				pool := newConnPool(4, 4, test.lifetime, test.idleTimeout, func(context.Context) (memcachedConn, error) {
 					return newTestConn(), nil
 				})
-				t.Cleanup(func() { require.NoError(t, pool.close()) })
+				t.Cleanup(func() {
+					if err := pool.close(); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+				})
 				retained, err := pool.get(t.Context())
-				require.NoError(t, err)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				borrowed, err := pool.get(t.Context())
-				require.NoError(t, err)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				borrowed.(*testConn).createdAt = time.Now().Add(-time.Hour)
 				borrowed.(*testConn).returnedAt = time.Now().Add(-time.Hour)
 				var expired []memcachedConn
 				if test.idleTimeout > 0 {
 					cn, err := pool.get(t.Context())
-					require.NoError(t, err)
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 					cn.(*testConn).returnedAt = time.Now().Add(-time.Hour)
 					expired = append(expired, cn)
 				}
 				if test.lifetime > 0 {
 					cn, err := pool.get(t.Context())
-					require.NoError(t, err)
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 					cn.(*testConn).createdAt = time.Now().Add(-time.Hour)
 					expired = append(expired, cn)
 				}
 				for _, cn := range expired {
-					require.NoError(t, pool.put(cn))
+					if err := pool.put(cn); err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
 				}
-				require.NoError(t, pool.put(retained))
+				if err := pool.put(retained); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				time.Sleep(time.Second)
 				synctest.Wait()
 				stats := pool.stats()
-				require.Equal(t, 2, stats.TotalConns)
-				require.Equal(t, 1, stats.IdleConns)
-				require.Equal(t, test.wantIdle, stats.maxIdleTimeClosed)
-				require.Equal(t, test.wantLifetime, stats.maxLifeTimeClosed)
-				require.Zero(t, stats.maxIdleClosed)
-				for _, cn := range expired {
-					require.EqualValues(t, 1, cn.(*testConn).closes.Load())
+				if !reflect.DeepEqual(stats.TotalConns, 2) {
+					t.Fatalf("got %#v, want %#v", stats.TotalConns, 2)
 				}
-				require.Zero(t, borrowed.(*testConn).closes.Load())
+				if !reflect.DeepEqual(stats.IdleConns, 1) {
+					t.Fatalf("got %#v, want %#v", stats.IdleConns, 1)
+				}
+				if !reflect.DeepEqual(stats.maxIdleTimeClosed, test.wantIdle) {
+					t.Fatalf("got %#v, want %#v", stats.maxIdleTimeClosed, test.wantIdle)
+				}
+				if !reflect.DeepEqual(stats.maxLifeTimeClosed, test.wantLifetime) {
+					t.Fatalf("got %#v, want %#v", stats.maxLifeTimeClosed, test.wantLifetime)
+				}
+				if !testIsZero(stats.maxIdleClosed) {
+					t.Fatalf("got non-zero %#v", stats.maxIdleClosed)
+				}
+				for _, cn := range expired {
+					if !testEqualValues(cn.(*testConn).closes.Load(), 1) {
+						t.Fatalf("got %#v, want %#v", cn.(*testConn).closes.Load(), 1)
+					}
+				}
+				if !testIsZero(borrowed.(*testConn).closes.Load()) {
+					t.Fatalf("got non-zero %#v", borrowed.(*testConn).closes.Load())
+				}
 				reused, err := pool.get(t.Context())
-				require.NoError(t, err)
-				require.Same(t, retained, reused)
-				require.NoError(t, pool.close())
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if reused != retained {
+					t.Fatalf("got %p, want %p", reused, retained)
+				}
+				if err := pool.close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				synctest.Wait()
-				require.NoError(t, pool.put(reused))
-				require.NoError(t, pool.put(borrowed))
-				require.Zero(t, pool.stats().TotalConns)
+				if err := pool.put(reused); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if err := pool.put(borrowed); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !testIsZero(pool.stats().TotalConns) {
+					t.Fatalf("got non-zero %#v", pool.stats().TotalConns)
+				}
 			})
 		})
 	}
@@ -503,8 +769,12 @@ type poolGetResult struct {
 func requirePoolClosed(t *testing.T, pool *connPool) {
 	t.Helper()
 	cn, err := pool.get(t.Context())
-	require.ErrorContains(t, err, "connection pool is closed")
-	require.Nil(t, cn)
+	if err == nil || !strings.Contains(err.Error(), "connection pool is closed") {
+		t.Fatalf("error %v does not contain %v", err, "connection pool is closed")
+	}
+	if cn != nil {
+		t.Fatalf("got %#v, want nil", cn)
+	}
 }
 
 func awaitPoolGet(t *testing.T, result <-chan poolGetResult) poolGetResult {

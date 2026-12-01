@@ -2,11 +2,10 @@ package memcached
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"reflect"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func Test_binaryRequest_send(t *testing.T) {
@@ -27,12 +26,18 @@ func Test_binaryRequest_send(t *testing.T) {
 	}
 
 	var w bytes.Buffer
-	require.NoError(t, req.send(&w))
-	assert.Equal(t, wantRaw, w.Bytes())
+	if err := req.send(&w); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(w.Bytes(), wantRaw) {
+		t.Errorf("got %#v, want %#v", w.Bytes(), wantRaw)
+	}
 
 	cn := newTestConn()
 	cn.writeErr = io.ErrClosedPipe
-	assert.ErrorIs(t, req.send(cn), io.ErrClosedPipe)
+	if err := req.send(cn); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("got error %v, want %v", err, io.ErrClosedPipe)
+	}
 }
 
 func Test_binaryResponse_read(t *testing.T) {
@@ -73,11 +78,17 @@ func Test_binaryResponse_read(t *testing.T) {
 			resp := &binaryResponse{}
 			err := resp.read(bytes.NewReader(tt.raw))
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
 				return
 			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, resp)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(resp, tt.want) {
+				t.Errorf("got %#v, want %#v", resp, tt.want)
+			}
 		})
 	}
 }
@@ -107,10 +118,14 @@ func Test_binaryResponse_status(t *testing.T) {
 			resp := &binaryResponse{status: tt.status, opcode: tt.opcode}
 			err := resp.expect(_binaryStatusOK)
 			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("got error %v, want %v", err, tt.wantErr)
+				}
 				return
 			}
-			require.NoError(t, err)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 		})
 	}
 }
@@ -119,23 +134,35 @@ func Test_binarySASLCommands(t *testing.T) {
 	t.Run("list mechanisms", func(t *testing.T) {
 		req, _ := saslListMechanisms()
 		var w bytes.Buffer
-		require.NoError(t, req.send(&w))
-		assert.Equal(t, []byte{
+		if err := req.send(&w); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(w.Bytes(), []byte{
 			0x80, 0x20, 0, 0, 0, 0, 0, 0,
 			0, 0, 0, 0, 0, 0, 0, 0,
 			0, 0, 0, 0, 0, 0, 0, 0,
-		}, w.Bytes())
+		}) {
+			t.Errorf("got %#v, want %#v", w.Bytes(), []byte{
+				0x80, 0x20, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0,
+				0, 0, 0, 0, 0, 0, 0, 0,
+			})
+		}
 	})
 
 	t.Run("PLAIN credentials", func(t *testing.T) {
 		req, _ := saslAuthRequestPlain("user", "secret")
 		var w bytes.Buffer
-		require.NoError(t, req.send(&w))
+		if err := req.send(&w); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		want := append([]byte{
 			0x80, 0x21, 0, 5, 0, 0, 0, 0,
 			0, 0, 0, 17, 0, 0, 0, 0,
 			0, 0, 0, 0, 0, 0, 0, 0,
 		}, []byte("PLAIN\x00user\x00secret")...)
-		assert.Equal(t, want, w.Bytes())
+		if !reflect.DeepEqual(w.Bytes(), want) {
+			t.Errorf("got %#v, want %#v", w.Bytes(), want)
+		}
 	})
 }

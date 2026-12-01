@@ -8,21 +8,22 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
-
-	"github.com/stretchr/testify/require"
 )
 
 // configServer accepts repeated requests; a handler error closes the connection.
 func configServer(t *testing.T, respond func(net.Conn, int32) error) (string, *atomic.Int32) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	var accepted, requests atomic.Int32
 	var connections sync.Map
 	var handlers sync.WaitGroup
@@ -131,23 +132,45 @@ func TestAutoDiscoveryResolve(t *testing.T) {
 			conn := &discoveryConn{reader: strings.NewReader(configResponse("13", "cache.example|10.0.0.1|11211 |2001:db8::1|11212"))}
 			r := NewAutoDiscovery(test.interval)
 			r.conn = conn
-			t.Cleanup(func() { require.NoError(t, r.Close()) })
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 
 			start := time.Now()
 			result, next, err := r.Resolve(ctx, "directory:11211")
-			require.NoError(t, err)
-			require.Equal(t, ResolveResult{Generation: 13, Addrs: []*Addr{
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(result, ResolveResult{Generation: 13, Addrs: []*Addr{
 				NewAddr("tcp", "10.0.0.1:11211"), NewAddr("tcp", "[2001:db8::1]:11212"),
-			}}, result)
-			require.NotNil(t, next)
-			require.False(t, next.Before(start.Add(test.wantWait)))
-			require.False(t, next.After(time.Now().Add(test.wantWait)))
+			}}) {
+				t.Fatalf("got %#v, want %#v", result, ResolveResult{Generation: 13, Addrs: []*Addr{
+					NewAddr("tcp", "10.0.0.1:11211"), NewAddr("tcp", "[2001:db8::1]:11212"),
+				}})
+			}
+			if next == nil {
+				t.Fatalf("got nil, want non-nil")
+			}
+			if next.Before(start.Add(test.wantWait)) {
+				t.Fatalf("got true, want false")
+			}
+			if next.After(time.Now().Add(test.wantWait)) {
+				t.Fatalf("got true, want false")
+			}
 			deadline, ok := ctx.Deadline()
-			require.True(t, ok)
-			require.Equal(t, deadline, conn.deadline)
-			require.Equal(t, "config get cluster\r\n", conn.writes.String())
+			if !ok {
+				t.Fatalf("got false, want true")
+			}
+			if !reflect.DeepEqual(conn.deadline, deadline) {
+				t.Fatalf("got %#v, want %#v", conn.deadline, deadline)
+			}
+			if !reflect.DeepEqual(conn.writes.String(), "config get cluster\r\n") {
+				t.Fatalf("got %#v, want %#v", conn.writes.String(), "config get cluster\r\n")
+			}
 		})
 	}
 }
@@ -161,28 +184,54 @@ func TestAutoDiscoveryConnectionLifecycle(t *testing.T) {
 		return err
 	})
 	r := NewAutoDiscovery(time.Minute)
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	for _, generation := range []uint64{1, 2} {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		result, _, err := r.Resolve(ctx, "tcp://"+target)
 		cancel() // A completed request's cancellation must not poison reuse.
-		require.NoError(t, err)
-		require.Equal(t, generation, result.Generation)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(result.Generation, generation) {
+			t.Fatalf("got %#v, want %#v", result.Generation, generation)
+		}
 	}
-	require.EqualValues(t, 1, accepted.Load())
+	if !testEqualValues(accepted.Load(), 1) {
+		t.Fatalf("got %#v, want %#v", accepted.Load(), 1)
+	}
 	_, _, err := r.Resolve(t.Context(), target)
-	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	require.EqualValues(t, 1, accepted.Load(), "a failed exchange must not retry immediately")
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("got error %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	if !testEqualValues(accepted.Load(), 1) {
+		t.Fatalf("a failed exchange must not retry immediately: got %#v, want %#v", accepted.Load(), 1)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	result, _, err := r.Resolve(ctx, target)
-	require.NoError(t, err)
-	require.Equal(t, uint64(4), result.Generation)
-	require.EqualValues(t, 2, accepted.Load(), "the next attempt must reconnect")
-	require.NoError(t, r.Close())
-	require.NoError(t, r.Close())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(result.Generation, uint64(4)) {
+		t.Fatalf("got %#v, want %#v", result.Generation, uint64(4))
+	}
+	if !testEqualValues(accepted.Load(), 2) {
+		t.Fatalf("the next attempt must reconnect: got %#v, want %#v", accepted.Load(), 2)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	_, _, err = r.Resolve(t.Context(), target)
-	require.ErrorIs(t, err, net.ErrClosed)
+	if !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("got error %v, want %v", err, net.ErrClosed)
+	}
 }
 
 func TestAutoDiscoveryInvalidTarget(t *testing.T) {
@@ -195,11 +244,21 @@ func TestAutoDiscoveryInvalidTarget(t *testing.T) {
 	} {
 		t.Run(test.target, func(t *testing.T) {
 			r := NewAutoDiscovery(time.Second)
-			t.Cleanup(func() { require.NoError(t, r.Close()) })
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			result, next, err := r.Resolve(t.Context(), test.target)
-			require.ErrorIs(t, err, test.wantErr)
-			require.Empty(t, result)
-			require.NotNil(t, next)
+			if !errors.Is(err, test.wantErr) {
+				t.Fatalf("got error %v, want %v", err, test.wantErr)
+			}
+			if !testIsEmpty(result) {
+				t.Fatalf("got non-empty %#v", result)
+			}
+			if next == nil {
+				t.Fatalf("got nil, want non-nil")
+			}
 		})
 	}
 }
@@ -207,16 +266,28 @@ func TestAutoDiscoveryInvalidTarget(t *testing.T) {
 func TestAutoDiscoveryCloseAlreadyClosedConnection(t *testing.T) {
 	target, _ := configServer(t, func(net.Conn, int32) error { return nil })
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", target)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	r := NewAutoDiscovery(time.Minute)
 	r.conn = conn
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 
 	// A cancellation callback can close the socket before Close detaches it.
-	require.NoError(t, conn.Close())
-	require.NoError(t, r.Close())
+	if err := conn.Close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	_, _, err = r.Resolve(t.Context(), target)
-	require.ErrorIs(t, err, net.ErrClosed)
+	if !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("got error %v, want %v", err, net.ErrClosed)
+	}
 }
 
 func TestAutoDiscoveryFailure(t *testing.T) {
@@ -242,22 +313,44 @@ func TestAutoDiscoveryFailure(t *testing.T) {
 			conn := &discoveryConn{reader: test.reader, writeErr: test.writeErr}
 			r := NewAutoDiscovery(time.Minute)
 			r.conn, r.cached = conn, cached
-			t.Cleanup(func() { require.NoError(t, r.Close()) })
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 
 			result, next, err := r.Resolve(t.Context(), "directory:11211")
-			require.NotNil(t, next, "failed attempts must schedule another resolve")
-			if test.wantCached {
-				require.NoError(t, err)
-				require.Equal(t, cached, result)
-			} else {
-				require.ErrorIs(t, err, test.wantErr)
-				require.Empty(t, result)
+			if next == nil {
+				t.Fatalf("failed attempts must schedule another resolve")
 			}
-			require.Equal(t, cached, r.cached, "failed exchanges must preserve the last complete config")
-			require.Nil(t, r.conn, "a failed exchange must discard its connection")
-			require.Equal(t, 1, conn.closes)
+			if test.wantCached {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !reflect.DeepEqual(result, cached) {
+					t.Fatalf("got %#v, want %#v", result, cached)
+				}
+			} else {
+				if !errors.Is(err, test.wantErr) {
+					t.Fatalf("got error %v, want %v", err, test.wantErr)
+				}
+				if !testIsEmpty(result) {
+					t.Fatalf("got non-empty %#v", result)
+				}
+			}
+			if !reflect.DeepEqual(r.cached, cached) {
+				t.Fatalf("failed exchanges must preserve the last complete config: got %#v, want %#v", r.cached, cached)
+			}
+			if r.conn != nil {
+				t.Fatalf("a failed exchange must discard its connection: got %#v, want nil", r.conn)
+			}
+			if !reflect.DeepEqual(conn.closes, 1) {
+				t.Fatalf("got %#v, want %#v", conn.closes, 1)
+			}
 			if test.writeErr == nil {
-				require.Equal(t, "config get cluster\r\n", conn.writes.String())
+				if !reflect.DeepEqual(conn.writes.String(), "config get cluster\r\n") {
+					t.Fatalf("got %#v, want %#v", conn.writes.String(), "config get cluster\r\n")
+				}
 			}
 		})
 	}
@@ -265,33 +358,58 @@ func TestAutoDiscoveryFailure(t *testing.T) {
 
 func TestAutoDiscoveryDuplicateConfigPreservesCache(t *testing.T) {
 	r := NewAutoDiscovery(time.Minute)
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	conn := &discoveryConn{reader: strings.NewReader(configResponse("12", "a.example|10.0.0.1|11211"))}
 	r.conn = conn
 	wantCached := ResolveResult{Generation: 12, Addrs: []*Addr{NewAddr("tcp", "10.0.0.1:11211")}}
 
 	result, _, err := r.Resolve(t.Context(), "directory:11211")
-	require.NoError(t, err)
-	require.Equal(t, wantCached, result)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(result, wantCached) {
+		t.Fatalf("got %#v, want %#v", result, wantCached)
+	}
 
 	conn.reader = strings.NewReader(configResponse("13", "a.example|10.0.0.2|11211 b.example|10.0.0.2|11211"))
 	result, next, err := r.Resolve(t.Context(), "directory:11211")
-	require.ErrorIs(t, err, ErrMalformedResponse)
-	require.Empty(t, result)
-	require.NotNil(t, next, "invalid membership must leave discovery scheduled to retry")
+	if !errors.Is(err, ErrMalformedResponse) {
+		t.Fatalf("got error %v, want %v", err, ErrMalformedResponse)
+	}
+	if !testIsEmpty(result) {
+		t.Fatalf("got non-empty %#v", result)
+	}
+	if next == nil {
+		t.Fatalf("invalid membership must leave discovery scheduled to retry")
+	}
 
 	r.conn = &discoveryConn{reader: iotest.ErrReader(context.DeadlineExceeded)}
 	result, next, err = r.Resolve(t.Context(), "directory:11211")
-	require.NoError(t, err)
-	require.Equal(t, wantCached, result, "a timeout must return the last valid membership")
-	require.NotNil(t, next)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(result, wantCached) {
+		t.Fatalf("a timeout must return the last valid membership: got %#v, want %#v", result, wantCached)
+	}
+	if next == nil {
+		t.Fatalf("got nil, want non-nil")
+	}
 
 	r.conn = &discoveryConn{reader: strings.NewReader(configResponse("13", "a.example|10.0.0.2|11211"))}
 	result, next, err = r.Resolve(t.Context(), "directory:11211")
-	require.NoError(t, err)
-	require.Equal(t, ResolveResult{Generation: 13, Addrs: []*Addr{NewAddr("tcp", "10.0.0.2:11211")}}, result,
-		"a corrected response at the rejected generation must recover discovery")
-	require.NotNil(t, next)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(result, ResolveResult{Generation: 13, Addrs: []*Addr{NewAddr("tcp", "10.0.0.2:11211")}}) {
+		t.Fatalf("a corrected response at the rejected generation must recover discovery: got %#v, want %#v", result, ResolveResult{Generation: 13, Addrs: []*Addr{NewAddr("tcp", "10.0.0.2:11211")}})
+	}
+	if next == nil {
+		t.Fatalf("got nil, want non-nil")
+	}
 }
 
 func TestAutoDiscoveryGeneration(t *testing.T) {
@@ -312,20 +430,40 @@ func TestAutoDiscoveryGeneration(t *testing.T) {
 			conn := &discoveryConn{reader: strings.NewReader(wire)}
 			r := NewAutoDiscovery(time.Minute)
 			r.conn, r.cached = conn, cached
-			t.Cleanup(func() { require.NoError(t, r.Close()) })
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 
 			result, next, err := r.Resolve(t.Context(), "directory:11211")
-			require.NotNil(t, next)
-			if test.wantErr != nil {
-				require.ErrorIs(t, err, test.wantErr)
-				require.Empty(t, result)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, test.want, result)
+			if next == nil {
+				t.Fatalf("got nil, want non-nil")
 			}
-			require.Equal(t, test.want, r.cached)
-			require.Same(t, conn, r.conn, "complete replies leave the connection reusable")
-			require.Zero(t, conn.closes)
+			if test.wantErr != nil {
+				if !errors.Is(err, test.wantErr) {
+					t.Fatalf("got error %v, want %v", err, test.wantErr)
+				}
+				if !testIsEmpty(result) {
+					t.Fatalf("got non-empty %#v", result)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !reflect.DeepEqual(result, test.want) {
+					t.Fatalf("got %#v, want %#v", result, test.want)
+				}
+			}
+			if !reflect.DeepEqual(r.cached, test.want) {
+				t.Fatalf("got %#v, want %#v", r.cached, test.want)
+			}
+			if r.conn != conn {
+				t.Fatalf("complete replies leave the connection reusable: got %p, want %p", r.conn, conn)
+			}
+			if !testIsZero(conn.closes) {
+				t.Fatalf("got non-zero %#v", conn.closes)
+			}
 		})
 	}
 }
@@ -335,7 +473,11 @@ func TestAutoDiscoveryCacheOwnership(t *testing.T) {
 		t.Run(fmt.Sprintf("cached=%t", cached), func(t *testing.T) {
 			want := NewAddr("tcp", "10.0.0.1:11211")
 			r := NewAutoDiscovery(time.Minute)
-			t.Cleanup(func() { require.NoError(t, r.Close()) })
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			var reader io.Reader = strings.NewReader(configResponse("12", "cache.example|10.0.0.1|11211"))
 			if cached {
 				r.cached = ResolveResult{Generation: 12, Addrs: []*Addr{want.Clone()}}
@@ -344,67 +486,117 @@ func TestAutoDiscoveryCacheOwnership(t *testing.T) {
 			r.conn = &discoveryConn{reader: reader}
 
 			result, _, err := r.Resolve(t.Context(), "directory:11211")
-			require.NoError(t, err)
-			require.Len(t, result.Addrs, 1)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(result.Addrs) != 1 {
+				t.Fatalf("got len=%d, want %d", len(result.Addrs), 1)
+			}
 			result.Addrs[0].Network, result.Addrs[0].Address = "udp", "caller.example:11211"
 			result.Addrs[0] = NewAddr("tcp", "replacement.example:11211")
-			require.Equal(t, ResolveResult{Generation: 12, Addrs: []*Addr{want}}, r.cached)
+			if !reflect.DeepEqual(r.cached, ResolveResult{Generation: 12, Addrs: []*Addr{want}}) {
+				t.Fatalf("got %#v, want %#v", r.cached, ResolveResult{Generation: 12, Addrs: []*Addr{want}})
+			}
 		})
 	}
 }
 
 func TestAutoDiscoveryOrdersCachedAddresses(t *testing.T) {
 	r := NewAutoDiscovery(time.Minute)
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	r.conn = &discoveryConn{reader: strings.NewReader(configResponse("12", "b.example|10.0.0.2|11211 a.example|10.0.0.1|11211"))}
 
 	result, _, err := r.Resolve(t.Context(), "directory:11211")
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	want := []*Addr{NewAddr("tcp", "10.0.0.1:11211"), NewAddr("tcp", "10.0.0.2:11211")}
-	require.Equal(t, want, result.Addrs)
-	require.Equal(t, want, r.cached.Addrs)
+	if !reflect.DeepEqual(result.Addrs, want) {
+		t.Fatalf("got %#v, want %#v", result.Addrs, want)
+	}
+	if !reflect.DeepEqual(r.cached.Addrs, want) {
+		t.Fatalf("got %#v, want %#v", r.cached.Addrs, want)
+	}
 }
 
 func TestAutoDiscoveryTimeoutWithoutCache(t *testing.T) {
 	conn := &discoveryConn{reader: iotest.ErrReader(context.DeadlineExceeded)}
 	r := NewAutoDiscovery(time.Minute)
 	r.conn = conn
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 
 	result, next, err := r.Resolve(t.Context(), "directory:11211")
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Empty(t, result)
-	require.NotNil(t, next)
-	require.Nil(t, r.conn)
-	require.Equal(t, 1, conn.closes)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got error %v, want %v", err, context.DeadlineExceeded)
+	}
+	if !testIsEmpty(result) {
+		t.Fatalf("got non-empty %#v", result)
+	}
+	if next == nil {
+		t.Fatalf("got nil, want non-nil")
+	}
+	if r.conn != nil {
+		t.Fatalf("got %#v, want nil", r.conn)
+	}
+	if !reflect.DeepEqual(conn.closes, 1) {
+		t.Fatalf("got %#v, want %#v", conn.closes, 1)
+	}
 }
 
 func TestAutoDiscoveryClearsPreviousDeadline(t *testing.T) {
 	conn := &discoveryConn{reader: strings.NewReader(configResponse("1", "cache.example|10.0.0.1|11211"))}
 	r := NewAutoDiscovery(time.Minute)
 	r.conn = conn
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	_, _, err := r.Resolve(ctx, "directory:11211")
-	require.NoError(t, err)
-	require.False(t, conn.deadline.IsZero())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if conn.deadline.IsZero() {
+		t.Fatalf("got true, want false")
+	}
 
 	conn.reader = strings.NewReader(configResponse("2", "cache.example|10.0.0.2|11211"))
 	_, _, err = r.Resolve(t.Context(), "directory:11211")
-	require.NoError(t, err)
-	require.True(t, conn.deadline.IsZero(), "a reused connection must use the current request's deadline")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !conn.deadline.IsZero() {
+		t.Fatalf("a reused connection must use the current request's deadline")
+	}
 }
 
 func TestAutoDiscoveryInterruption(t *testing.T) {
 	for _, operation := range []string{"cancel", "close"} {
 		t.Run(operation, func(t *testing.T) {
 			conn, peer := net.Pipe()
-			t.Cleanup(func() { require.NoError(t, peer.Close()) })
+			t.Cleanup(func() {
+				if err := peer.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			r := NewAutoDiscovery(time.Minute)
 			r.conn = conn
 			r.cached = ResolveResult{Generation: 1, Addrs: []*Addr{NewAddr("tcp", "10.0.0.1:11211")}}
-			t.Cleanup(func() { require.NoError(t, r.Close()) })
+			t.Cleanup(func() {
+				if err := r.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var result ResolveResult
@@ -415,24 +607,40 @@ func TestAutoDiscoveryInterruption(t *testing.T) {
 				result, next, err = r.Resolve(ctx, "directory:11211")
 				close(finished)
 			}()
-			require.NoError(t, peer.SetDeadline(time.Now().Add(time.Second)))
+			if err := peer.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			command, readErr := bufio.NewReader(peer).ReadString('\n')
-			require.NoError(t, readErr)
-			require.Equal(t, "config get cluster\r\n", command)
+			if readErr != nil {
+				t.Fatalf("unexpected error: %v", readErr)
+			}
+			if !reflect.DeepEqual(command, "config get cluster\r\n") {
+				t.Fatalf("got %#v, want %#v", command, "config get cluster\r\n")
+			}
 
 			wantErr := context.Canceled
 			if operation == "close" {
-				require.NoError(t, r.Close())
+				if err := r.Close(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
 				wantErr = net.ErrClosed
 			} else {
 				cancel()
 			}
 			waitConfigSignal(t, finished)
-			require.ErrorIs(t, err, wantErr)
-			require.Empty(t, result, "cancellation must not fall back to cached data")
-			require.NotNil(t, next)
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("got error %v, want %v", err, wantErr)
+			}
+			if !testIsEmpty(result) {
+				t.Fatalf("cancellation must not fall back to cached data: got non-empty %#v", result)
+			}
+			if next == nil {
+				t.Fatalf("got nil, want non-nil")
+			}
 			_, readErr = peer.Read(make([]byte, 1))
-			require.ErrorIs(t, readErr, io.EOF, "the interrupted connection must be closed")
+			if !errors.Is(readErr, io.EOF) {
+				t.Fatalf("the interrupted connection must be closed: got error %v, want %v", readErr, io.EOF)
+			}
 		})
 	}
 }
@@ -513,11 +721,19 @@ func TestReadConfigResponse(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			reader := bufio.NewReader(strings.NewReader(test.wire))
 			result, err := readConfigResponse(t.Context(), reader)
-			require.NoError(t, err)
-			require.Equal(t, test.generation, result.Generation)
-			require.Len(t, result.Addrs, len(test.addresses))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(result.Generation, test.generation) {
+				t.Fatalf("got %#v, want %#v", result.Generation, test.generation)
+			}
+			if len(result.Addrs) != len(test.addresses) {
+				t.Fatalf("got len=%d, want %d", len(result.Addrs), len(test.addresses))
+			}
 			for i, address := range test.addresses {
-				require.Equal(t, NewAddr("tcp", address), result.Addrs[i])
+				if !reflect.DeepEqual(result.Addrs[i], NewAddr("tcp", address)) {
+					t.Fatalf("got %#v, want %#v", result.Addrs[i], NewAddr("tcp", address))
+				}
 			}
 		})
 	}
@@ -549,8 +765,12 @@ func TestReadConfigResponseInvalid(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result, err := readConfigResponse(t.Context(), bufio.NewReader(strings.NewReader(test.wire)))
-			require.ErrorIs(t, err, ErrMalformedResponse)
-			require.Empty(t, result)
+			if !errors.Is(err, ErrMalformedResponse) {
+				t.Fatalf("got error %v, want %v", err, ErrMalformedResponse)
+			}
+			if !testIsEmpty(result) {
+				t.Fatalf("got non-empty %#v", result)
+			}
 		})
 	}
 }
@@ -568,8 +788,12 @@ func TestReadConfigResponseReadError(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			reader := io.MultiReader(strings.NewReader(test.prefix), iotest.ErrReader(readErr))
 			result, err := readConfigResponse(t.Context(), bufio.NewReader(reader))
-			require.ErrorIs(t, err, readErr)
-			require.Empty(t, result)
+			if !errors.Is(err, readErr) {
+				t.Fatalf("got error %v, want %v", err, readErr)
+			}
+			if !testIsEmpty(result) {
+				t.Fatalf("got non-empty %#v", result)
+			}
 		})
 	}
 }
@@ -578,15 +802,23 @@ func TestReadConfigResponseCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	result, err := readConfigResponse(ctx, bufio.NewReader(strings.NewReader("")))
-	require.ErrorIs(t, err, context.Canceled)
-	require.Empty(t, result)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want %v", err, context.Canceled)
+	}
+	if !testIsEmpty(result) {
+		t.Fatalf("got non-empty %#v", result)
+	}
 }
 
 func TestReadConfigResponseStopsAtEND(t *testing.T) {
 	input, output := io.Pipe()
 	t.Cleanup(func() {
-		require.NoError(t, input.Close())
-		require.NoError(t, output.Close())
+		if err := input.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := output.Close(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	})
 	var result ResolveResult
 	var err error
@@ -596,10 +828,20 @@ func TestReadConfigResponseStopsAtEND(t *testing.T) {
 		close(finished)
 	}()
 	_, writeErr := io.WriteString(output, configResponse("1", "cache.example|127.0.0.1|11211"))
-	require.NoError(t, writeErr)
+	if writeErr != nil {
+		t.Fatalf("unexpected error: %v", writeErr)
+	}
 	waitConfigSignal(t, finished)
-	require.NoError(t, err)
-	require.Equal(t, uint64(1), result.Generation)
-	require.Len(t, result.Addrs, 1)
-	require.Equal(t, NewAddr("tcp", "127.0.0.1:11211"), result.Addrs[0])
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reflect.DeepEqual(result.Generation, uint64(1)) {
+		t.Fatalf("got %#v, want %#v", result.Generation, uint64(1))
+	}
+	if len(result.Addrs) != 1 {
+		t.Fatalf("got len=%d, want %d", len(result.Addrs), 1)
+	}
+	if !reflect.DeepEqual(result.Addrs[0], NewAddr("tcp", "127.0.0.1:11211")) {
+		t.Fatalf("got %#v, want %#v", result.Addrs[0], NewAddr("tcp", "127.0.0.1:11211"))
+	}
 }
