@@ -2000,7 +2000,7 @@ func TestMemcachedIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !reflect.DeepEqual(n, 17) {
+		if !testEqualValues(n, 17) {
 			t.Fatalf("got %#v, want %#v", n, 17)
 		}
 		n, err = c.Decr(ctx, counter, 20)
@@ -2057,13 +2057,13 @@ func TestMemcachedIntegration(t *testing.T) {
 		if !reflect.DeepEqual(item.CAS, stored.CAS) {
 			t.Fatalf("got %#v, want %#v", item.CAS, stored.CAS)
 		}
-		if !reflect.DeepEqual(item.Size, len(value)) {
+		if !testEqualValues(item.Size, len(value)) {
 			t.Fatalf("got %#v, want %#v", item.Size, len(value))
 		}
-		if !reflect.DeepEqual(item.TTL, -1) {
+		if !testEqualValues(item.TTL, -1) {
 			t.Fatalf("got %#v, want %#v", item.TTL, -1)
 		}
-		if !reflect.DeepEqual(item.Opaque, 42) {
+		if !testEqualValues(item.Opaque, 42) {
 			t.Fatalf("got %#v, want %#v", item.Opaque, 42)
 		}
 		_, err = c.MetaDelete(ctx, k)
