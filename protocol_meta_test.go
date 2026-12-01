@@ -378,6 +378,8 @@ func Test_parseMetaItemDebug(t *testing.T) {
 		{name: "not found", lines: [][]byte{[]byte("EN\r\n")}, wantErr: ErrNotFound},
 		{name: "missing response", wantErr: ErrMalformedResponse},
 		{name: "unexpected status", lines: [][]byte{[]byte("HD\r\n")}, wantErr: ErrMalformedResponse},
+		// cd with '%' must not break %w wrapping (errors.Is must still match).
+		{name: "unexpected status with percent", lines: [][]byte{[]byte("%w\r\n")}, wantErr: ErrMalformedResponse},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			item := &MetaItemDebug{}

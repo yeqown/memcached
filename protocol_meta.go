@@ -748,7 +748,7 @@ func parseMetaItemDebug(lines [][]byte, item *MetaItemDebug) error {
 	case bytes.Equal(cd, []byte("ME")):
 		// success
 	default:
-		return fmt.Errorf("unexpected cd<="+string(cd)+">: %w", ErrMalformedResponse)
+		return fmt.Errorf("unexpected cd<=%s>: %w", cd, ErrMalformedResponse)
 	}
 
 	// parse key
