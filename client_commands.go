@@ -3,6 +3,7 @@ package memcached
 import (
 	"bytes"
 	"context"
+	"math"
 	"time"
 
 	"github.com/pkg/errors"
@@ -454,9 +455,13 @@ func (c *client) MetaSet(ctx context.Context, key, value []byte, msOptions ...Me
 		return nil, errors.Wrap(err, "request failed")
 	}
 
+	ttl, ok := uint64ToInt64(msFlags.T)
+	if !ok {
+		ttl = math.MaxInt64
+	}
 	item := &MetaItem{
 		Key:   key,
-		TTL:   int64(msFlags.T),
+		TTL:   ttl,
 		Flags: clientFlags,
 	}
 	err = parseMetaItem(resp.rawLines, item, msFlags.q, c.options.codec)
@@ -558,7 +563,8 @@ func validateKeyAndValue(key, value []byte) error {
 		return ErrInvalidKey
 	}
 
-	if nValue := len(value); nValue > maxValueSize {
+	// Compare in int64 so this builds on 32-bit targets, where maxValueSize (MaxUint32) does not fit in int.
+	if nValue := len(value); int64(nValue) > int64(maxValueSize) {
 		return ErrInvalidValue
 	}
 
