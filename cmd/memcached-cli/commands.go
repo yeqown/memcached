@@ -8,6 +8,7 @@ import (
 
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
+
 	"github.com/yeqown/memcached"
 )
 

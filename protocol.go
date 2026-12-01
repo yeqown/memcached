@@ -377,7 +377,7 @@ func parseValueItems(lines [][]byte, withoutEndLine, withCAS bool, codec Codec) 
 			return nil, fmt.Errorf("missing data block: %w", ErrMalformedResponse)
 		}
 		item.Value = trimCRLF(lines[i+1])
-		if len(item.Value) != int(dataLen) {
+		if uint64(len(item.Value)) != dataLen {
 			return nil, fmt.Errorf("data block length mismatch: %w", ErrMalformedResponse)
 		}
 
@@ -430,7 +430,11 @@ func parseValueLine(line []byte, item *Item, withCas bool) (dataLen uint64, err 
 			if err != nil {
 				return 0, fmt.Errorf("invalid flags: %w", ErrMalformedResponse)
 			}
-			item.Flags = uint32(flags)
+			parsedFlags, ok := uint64ToUint32(flags)
+			if !ok {
+				return 0, fmt.Errorf("invalid flags: %w", ErrMalformedResponse)
+			}
+			item.Flags = parsedFlags
 		case dataLenIndex:
 			si := i
 			if i == n-1 {
@@ -760,7 +764,6 @@ func buildStatsCommand(subCommand string) (*request, *response) {
 	return req, resp
 }
 
-//nolint:unused
 func buildRawCommand(rawCommand string, indicator responseEndIndicator, lines int) (*request, *response) {
 	_, _, _ = rawCommand, indicator, lines
 	panic("IMPLEMENT ME!!!")

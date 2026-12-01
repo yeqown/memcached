@@ -43,6 +43,9 @@ func (p *rendezvousHashPicker) Pick(addrs []*resolver.Addr, _, key []byte) (*res
 			winner, highest = addr, score
 		}
 	}
+	if winner == nil {
+		return nil, fmt.Errorf("no available address: %w", resolver.ErrInvalidAddress)
+	}
 	return winner, nil
 }
 
@@ -63,6 +66,9 @@ func (p *rendezvousHashPicker) score(addr *resolver.Addr, key []byte) uint64 {
 }
 
 func appendRendezvousInput(input []byte, addr *resolver.Addr, key []byte) []byte {
+	if key == nil {
+		key = []byte{}
+	}
 	// Length framing keeps distinct network/address/key boundaries unambiguous.
 	input = binary.AppendUvarint(input, uint64(len(addr.Network)))
 	input = append(input, addr.Network...)

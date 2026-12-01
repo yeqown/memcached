@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/c-bata/go-prompt"
+
 	"github.com/yeqown/memcached"
 )
 
