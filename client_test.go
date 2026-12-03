@@ -1281,6 +1281,15 @@ func TestClientDebugAndStats(t *testing.T) {
 	})
 }
 
+func TestClientRaw(t *testing.T) {
+	raw := newTestConn([]byte("VALUE key 0 5\r\nhello\r\nEND\r\n"))
+	var c Client = clientWithConn(t, raw)
+	lines, err := c.Raw(t.Context(), "get key")
+	require.NoError(t, err)
+	require.Equal(t, []string{"VALUE key 0 5", "hello", "END"}, lines)
+	require.Equal(t, [][]byte{[]byte("get key\r\n")}, raw.writes)
+}
+
 func TestClientCommandResponseErrors(t *testing.T) {
 	for _, test := range []struct {
 		name, response string
