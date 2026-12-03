@@ -133,9 +133,10 @@ func (p *connPool) get(ctx context.Context) (memcachedConn, error) {
 		}
 		// Reserve capacity before dialing so concurrent dials cannot exceed the limit.
 		p.numOpen.Add(1)
+		create := p.createConn
 		p.mu.Unlock()
 
-		cn, err := p.createConn(ctx)
+		cn, err := create(ctx)
 		if err != nil {
 			p.releaseSlot()
 			return nil, err
@@ -176,6 +177,14 @@ func (p *connPool) closeConn(cn memcachedConn) error {
 	err := cn.Close()
 	p.releaseSlot()
 	return err
+}
+
+// setCreateConn replaces the dial hook under the pool lock so test helpers can
+// swap factories without racing background probes that call get.
+func (p *connPool) setCreateConn(fn func(ctx context.Context) (memcachedConn, error)) {
+	p.mu.Lock()
+	p.createConn = fn
+	p.mu.Unlock()
 }
 
 func (p *connPool) put(cn memcachedConn) error {

@@ -46,6 +46,13 @@ type clientOptions struct {
 	// Default is 0.
 	maxIdleTimeout time.Duration
 
+	// healthProbeInterval, when > 0, runs topology version probes on that interval.
+	// Zero disables probing (the default for bare New).
+	healthProbeInterval time.Duration
+	// healthProbeFailures is consecutive probe failures before a node is excluded
+	// from routing. Ignored when healthProbeInterval is non-positive.
+	healthProbeFailures int
+
 	// noReply is the flag to indicate whether the client should wait for the response.
 	noReply bool
 
@@ -190,6 +197,52 @@ func WithMaxIdleTimeout(d time.Duration) ClientOption {
 	return func(o *clientOptions) {
 		o.maxIdleTimeout = d
 	}
+}
+
+// WithHealthProbe enables topology-owned background version probes.
+// Non-positive interval disables probing. failureThreshold is consecutive probe
+// failures before a node is excluded from routing; values <= 0 become 1 when
+// probing is enabled.
+func WithHealthProbe(interval time.Duration, failureThreshold int) ClientOption {
+	return func(o *clientOptions) {
+		if interval <= 0 {
+			o.healthProbeInterval = 0
+			o.healthProbeFailures = 0
+			return
+		}
+		if failureThreshold <= 0 {
+			failureThreshold = 1
+		}
+		o.healthProbeInterval = interval
+		o.healthProbeFailures = failureThreshold
+	}
+}
+
+const (
+	productionMaxLifetime         = 30 * time.Minute
+	productionMaxIdleTimeout      = 5 * time.Minute
+	productionHealthProbeInterval = 30 * time.Second
+	productionHealthProbeFailures = 2
+)
+
+// WithProductionDefaults sets multi-node production pool recycling and health
+// probing. Bare New stays unlimited on MaxLifetime/MaxIdleTimeout; call this
+// (or NewProduction) explicitly. Dial/read/write timeouts are unchanged.
+func WithProductionDefaults() ClientOption {
+	return func(o *clientOptions) {
+		o.maxLifetime = productionMaxLifetime
+		o.maxIdleTimeout = productionMaxIdleTimeout
+		o.healthProbeInterval = productionHealthProbeInterval
+		o.healthProbeFailures = productionHealthProbeFailures
+	}
+}
+
+// NewProduction is New with WithProductionDefaults prepended. Later options override.
+func NewProduction(addr string, opts ...ClientOption) (Client, error) {
+	all := make([]ClientOption, 0, len(opts)+1)
+	all = append(all, WithProductionDefaults())
+	all = append(all, opts...)
+	return New(addr, all...)
 }
 
 // WithNoReply sets the flag to indicate whether the client should wait for the response.

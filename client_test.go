@@ -191,6 +191,24 @@ func TestClientResolverOwnsLifecycle(t *testing.T) {
 	})
 }
 
+func TestClientLiveServersSnapshot(t *testing.T) {
+	a := resolver.NewAddr("tcp", "a:11211")
+	b := resolver.NewAddr("tcp", "b:11211")
+	r := resolverFunc(func(context.Context, string) (resolver.ResolveResult, *time.Time, error) {
+		return resolver.ResolveResult{Addrs: []*resolver.Addr{a, b}}, nil, nil
+	})
+	cc, err := New("directory", WithResolver(r))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, cc.Close()) }()
+
+	status, ok := cc.(ClusterStatus)
+	require.True(t, ok)
+	live := status.LiveServers()
+	require.Equal(t, []resolver.Addr{*a, *b}, live)
+	live[0].Address = "mutated:11211"
+	require.Equal(t, []resolver.Addr{*a, *b}, status.LiveServers(), "LiveServers must return a defensive copy")
+}
+
 func TestClientStaticResolverRemainsUsableWithoutRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cc, err := New("a:11211")
@@ -476,7 +494,11 @@ func TestClientDispatchRecordsBorrowingAndRequestResult(t *testing.T) {
 						}
 						require.Equal(t, []float64{1}, meter.Values("memcached.operation.errors"))
 					}
-					if stage != "routing failure" && stage != "borrow failure" {
+					switch stage {
+					case "routing failure", "borrow failure":
+					case "send failure", "receive failure":
+						require.Equal(t, 0, raw.pool.stats().IdleConns, "transport failures discard the borrowed connection")
+					default:
 						require.Equal(t, 1, raw.pool.stats().IdleConns, "dispatch must release the borrowed connection")
 					}
 				})
@@ -559,7 +581,7 @@ func TestClientDispatchRecordsIOErrors(t *testing.T) {
 			require.ErrorIs(t, span.err, failure)
 			require.Equal(t, codes.Error, span.status)
 			require.Equal(t, 1, span.ends)
-			require.Equal(t, 1, raw.pool.stats().IdleConns)
+			require.Equal(t, 0, raw.pool.stats().IdleConns, "transport failures discard the borrowed connection")
 		})
 	}
 }
@@ -1696,17 +1718,26 @@ func newTestClient(t *testing.T, addrs []*resolver.Addr, opts ...ClientOption) *
 	require.NoError(t, err)
 	c := cc.(*client)
 	for _, n := range c.topology.nodes {
-		n.pool.createConn = createTestConn
+		n.pool.setCreateConn(createTestConn)
 	}
 	t.Cleanup(func() { require.NoError(t, c.Close()) })
 	return c
+}
+
+// setPoolDials replaces dial hooks on the published membership.
+func setPoolDials(c *client, dials map[resolver.Addr]func(context.Context) (memcachedConn, error)) {
+	for addr, dial := range dials {
+		if n := c.topology.nodes[addr]; n != nil {
+			n.pool.setCreateConn(dial)
+		}
+	}
 }
 
 func clientWithConn(t *testing.T, cn *testConn, opts ...ClientOption) *client {
 	t.Helper()
 	addr := resolver.NewAddr("tcp", "cache:11211")
 	c := newTestClient(t, []*resolver.Addr{addr}, opts...)
-	c.topology.nodes[*addr].pool.createConn = func(context.Context) (memcachedConn, error) { return cn, nil }
+	c.topology.nodes[*addr].pool.setCreateConn(func(context.Context) (memcachedConn, error) { return cn, nil })
 	return c
 }
 

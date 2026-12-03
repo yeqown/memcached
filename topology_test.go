@@ -938,3 +938,41 @@ type blockingTopologyMeterProvider struct {
 func (p blockingTopologyMeterProvider) Meter(string, ...metric.MeterOption) metric.Meter {
 	return p.meter
 }
+
+func TestResolveDelayClampsPastSchedule(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	past := now.Add(-time.Minute)
+	require.Equal(t, minResolveBackoff, resolveDelay(&past, now))
+	require.Equal(t, minResolveBackoff, resolveDelay(&now, now))
+
+	soon := now.Add(time.Millisecond)
+	require.Equal(t, time.Millisecond, resolveDelay(&soon, now))
+	future := now.Add(5 * time.Second)
+	require.Equal(t, 5*time.Second, resolveDelay(&future, now))
+	require.Equal(t, time.Duration(0), resolveDelay(nil, now))
+}
+
+func TestTopologyPastScheduleUsesMinBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		r := resolverFunc(func(context.Context, string) (resolver.ResolveResult, *time.Time, error) {
+			calls.Add(1)
+			past := time.Now().Add(-time.Hour)
+			return resolver.ResolveResult{Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")}}, &past, nil
+		})
+		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node {
+			return newTestNode(t, addr, 4)
+		}, nil)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, top.close()) }()
+
+		synctest.Wait()
+		require.EqualValues(t, 1, calls.Load())
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		require.EqualValues(t, 1, calls.Load(), "past schedule must not re-resolve immediately")
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		require.EqualValues(t, 2, calls.Load(), "past schedule retries after min backoff")
+	})
+}

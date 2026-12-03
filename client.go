@@ -27,12 +27,32 @@ type Client interface {
 	// rawTextProtocolCommander
 }
 
-var _ Client = (*client)(nil)
+// ClusterStatus reports published membership with probe quarantine applied.
+// The concrete client from New/NewProduction implements it; type-assert when needed:
+//
+//	if status, ok := client.(memcached.ClusterStatus); ok {
+//		_ = status.LiveServers()
+//	}
+//
+// Kept off Client so existing Client implementations stay source-compatible.
+type ClusterStatus interface {
+	// LiveServers returns a snapshot of topology addresses currently eligible
+	// for routing. Use it for readiness without throwaway probe clients.
+	LiveServers() []resolver.Addr
+	// DeadServers returns topology addresses currently excluded from routing by
+	// consecutive probe failures. Empty when probing is disabled.
+	DeadServers() []resolver.Addr
+}
+
+var (
+	_ Client        = (*client)(nil)
+	_ ClusterStatus = (*client)(nil)
+)
 
 type client struct {
 	options *clientOptions
 
-	topology *topology // owns discovery, membership and node lifetimes
+	topology *topology // owns discovery, membership, probing and node lifetimes
 
 	// telemetry holds the OpenTelemetry tracers and metrics.
 	tracer  *telemetry.Tracer
@@ -70,14 +90,22 @@ func NewWithContext(ctx context.Context, addr string, opts ...ClientOption) (Cli
 				options.maxIdleTimeout,
 				createConnFactory(addr, options.dialTimeout, options.enableSASL, options.plainUsername, options.plainPassword),
 			),
-			state: atomic.Uint32{},
+			state:    atomic.Uint32{},
+			eligible: true,
 		}
 		n.state.Store(uint32(nodeAvailable))
 
 		return n
 	}
 
-	topology, err := newTopology(ctx, addr, options.resolver, options.resolveTimeout, makeNode, metrics)
+	probe := probeConfig{
+		interval:         options.healthProbeInterval,
+		failureThreshold: options.healthProbeFailures,
+		readTimeout:      options.readTimeout,
+		writeTimeout:     options.writeTimeout,
+		enableUDP:        options.enableUDP,
+	}
+	topology, err := newTopology(ctx, addr, options.resolver, options.resolveTimeout, makeNode, metrics, probe)
 	if err != nil {
 		return nil, fmt.Errorf("newTopology failed: %w", err)
 	}
@@ -90,7 +118,21 @@ func NewWithContext(ctx context.Context, addr string, opts ...ClientOption) (Cli
 	}, nil
 }
 
-func (c *client) Close() error { return c.topology.close() }
+func (c *client) Close() error {
+	return c.topology.close()
+}
+
+// LiveServers returns addresses currently eligible for routing. The client owns
+// the configured resolver and closes it from Close; use this snapshot for
+// readiness instead of disposable probe clients.
+func (c *client) LiveServers() []resolver.Addr {
+	return c.topology.liveServers()
+}
+
+// DeadServers returns addresses currently excluded from routing by probe failures.
+func (c *client) DeadServers() []resolver.Addr {
+	return c.topology.deadServers()
+}
 
 // pickConn routes and borrows a connection using the supplied request context.
 // It returns the selected address even if borrowing fails.
@@ -206,18 +248,46 @@ func (c *client) dispatchRequest(ctx context.Context, req *request, resp *respon
 		finish(err)
 		return fmt.Errorf("pickConn failed: %w", err)
 	}
-	defer borrowed.release()
 
 	switchToUDP(req, resp, c.options.enableUDP)
 
 	if err = req.send(ctx, borrowed.conn, c.options.writeTimeout); err != nil {
+		borrowed.discard()
 		finish(err)
 		return fmt.Errorf("send failed: %w", err)
 	}
 
 	err = resp.recv(ctx, borrowed.conn, c.options.readTimeout)
+	if err != nil && isTransportFailure(err) {
+		borrowed.discard()
+		finish(err)
+		return err
+	}
+	borrowed.release()
 	finish(err)
 	return err
+}
+
+// isTransportFailure reports I/O-style failures that should discard the
+// borrowed connection. Protocol outcomes such as cache misses keep the conn.
+func isTransportFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch {
+	case errors.Is(err, ErrNotFound),
+		errors.Is(err, ErrExists),
+		errors.Is(err, ErrNotStored),
+		errors.Is(err, ErrClientError),
+		errors.Is(err, ErrNonexistentCommand),
+		errors.Is(err, ErrInvalidArgument),
+		errors.Is(err, ErrInvalidKey),
+		errors.Is(err, ErrInvalidValue),
+		errors.Is(err, ErrClientClosed):
+		return false
+	default:
+		return true
+	}
 }
 
 // authSASL performs the Binary SASL authentication.

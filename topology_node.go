@@ -26,6 +26,10 @@ type node struct {
 	pool *connPool
 
 	state atomic.Uint32
+
+	// probeFailures and eligible are owned by topology under topology.mu.
+	probeFailures int
+	eligible      bool
 }
 
 // borrowedConn is a single-use handle owned by one request. It must not be
@@ -39,6 +43,20 @@ type borrowedConn struct {
 func (b *borrowedConn) release() {
 	b.once.Do(func() {
 		_ = b.node.putConn(b.conn)
+	})
+}
+
+// discard closes the borrowed connection instead of returning it to the pool.
+func (b *borrowedConn) discard() {
+	b.once.Do(func() {
+		if b.conn == nil {
+			return
+		}
+		if p := b.conn.getConnPool(); p != nil {
+			_ = p.closeConn(b.conn)
+			return
+		}
+		_ = b.conn.Close()
 	})
 }
 
@@ -146,4 +164,29 @@ func (n *node) status() nodeState {
 	}
 
 	return nodeState(n.state.Load())
+}
+
+// probe sends a version command through the node's pool. Failed I/O discards
+// the borrowed connection; success returns it to the pool.
+func (n *node) probe(ctx context.Context, writeTimeout, readTimeout time.Duration, enableUDP bool) error {
+	if n == nil {
+		return ErrInstanceAbnormal
+	}
+	var borrowed borrowedConn
+	if err := n.getConn(ctx, &borrowed); err != nil {
+		return err
+	}
+	req, resp := buildVersionCommand()
+	defer releaseReqAndResp(req, resp)
+	switchToUDP(req, resp, enableUDP)
+	if err := req.send(ctx, borrowed.conn, writeTimeout); err != nil {
+		borrowed.discard()
+		return err
+	}
+	if err := resp.recv(ctx, borrowed.conn, readTimeout); err != nil {
+		borrowed.discard()
+		return err
+	}
+	borrowed.release()
+	return nil
 }
