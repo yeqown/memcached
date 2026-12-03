@@ -775,7 +775,11 @@ func buildRawCommand(rawCommand string, indicator responseEndIndicator, lines in
 	case endIndicatorNoReply:
 		return req, buildNoReplyResponse()
 	case endIndicatorLimitedLines:
-		return req, buildLimitedLineResponse(uint8(lines))
+		n := uint8(1)
+		if lines >= 1 && lines <= 255 {
+			n = uint8(lines)
+		}
+		return req, buildLimitedLineResponse(n)
 	default:
 		return req, buildSpecEndLineResponse(_EndCRLFBytes, lines)
 	}
