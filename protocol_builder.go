@@ -405,8 +405,6 @@ func (resp *response) recv(ctx context.Context, rr memcachedConn, readTimeout ti
 	case endIndicatorNoReply:
 		return nil
 	case endIndicatorLimitedLines:
-		// Fault lines (e.g. "EN kfoo\r\n") short-circuit in read1 so we do not
-		// block waiting for limitedLines when the server already ended the reply.
 		return resp.read1(rr)
 	case endIndicatorSpecificEndLine:
 		return resp.read2(rr)
@@ -462,10 +460,8 @@ func parseUDPHeader(line []byte) []byte {
 	return line[8:]
 }
 
-// read1 reads the response from the connection with limited lines.
-// On the first line, common fault statuses return immediately so callers that
-// expected a multi-line body (e.g. MetaGet with value) do not wait for more
-// lines that the server will never send.
+// read1 reads up to limitedLines from the connection. The first line is checked
+// for common fault statuses and returns early when one is found.
 func (resp *response) read1(rr memcachedConn) error {
 	read := 0
 	for read < int(resp.limitedLines) {
@@ -505,7 +501,6 @@ func (resp *response) read2(rr memcachedConn) error {
 			line = parseUDPHeader(line)
 		}
 
-		// FIXED(@yeqown): The end line also should be added to the rawLines.
 		if bytes.Equal(line, resp.specEndLine) {
 			resp.rawLines = append(resp.rawLines, line)
 			break
