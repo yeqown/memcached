@@ -9,7 +9,6 @@ import (
 
 	"github.com/MakeNowJust/heredoc"
 	prompt "github.com/c-bata/go-prompt"
-	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"github.com/yeqown/log"
 )
@@ -87,7 +86,7 @@ func runAsREPL(timeout time.Duration, servers, hashStrategy string) error {
 
 	manager, err := newContextManager()
 	if err != nil {
-		return errors.Wrap(err, "failed to create context manager")
+		return fmt.Errorf("failed to create context manager: %w", err)
 	}
 
 	// if servers are not empty, create a temporary context
@@ -107,7 +106,7 @@ func runAsREPL(timeout time.Duration, servers, hashStrategy string) error {
 
 	current, err := manager.getCurrentContext()
 	if err != nil {
-		return errors.Wrap(err, "failed to get current context")
+		return fmt.Errorf("failed to get current context: %w", err)
 	}
 
 	if len(contexts) > 0 && current == nil {

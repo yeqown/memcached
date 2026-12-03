@@ -2,10 +2,9 @@ package resolver
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
-
-	"github.com/pkg/errors"
 )
 
 var _ Resolver = (*Static)(nil)
@@ -25,7 +24,7 @@ func (r Static) Resolve(ctx context.Context, target string) (ResolveResult, *tim
 		return ResolveResult{}, nil, err
 	}
 	if target == "" {
-		return ResolveResult{}, nil, errors.Wrap(ErrInvalidAddress, "empty address")
+		return ResolveResult{}, nil, fmt.Errorf("empty address: %w", ErrInvalidAddress)
 	}
 
 	addrs := strings.Split(target, ",")
@@ -45,14 +44,14 @@ func (r Static) Resolve(ctx context.Context, target string) (ResolveResult, *tim
 
 		addr := NewAddr(network, resolvedAddr)
 		if _, duplicate := seen[*addr]; duplicate {
-			return ResolveResult{}, nil, errors.Wrap(ErrInvalidAddress, "duplicate node address")
+			return ResolveResult{}, nil, fmt.Errorf("duplicate node address: %w", ErrInvalidAddress)
 		}
 		seen[*addr] = struct{}{}
 		result = append(result, addr)
 	}
 
 	if len(result) == 0 {
-		return ResolveResult{}, nil, errors.Wrap(ErrInvalidAddress, "no available address")
+		return ResolveResult{}, nil, fmt.Errorf("no available address: %w", ErrInvalidAddress)
 	}
 
 	return ResolveResult{Addrs: result}, nil, nil

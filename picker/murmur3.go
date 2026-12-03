@@ -1,7 +1,7 @@
 package picker
 
 import (
-	"github.com/pkg/errors"
+	"fmt"
 
 	"github.com/yeqown/memcached/resolver"
 )
@@ -14,7 +14,7 @@ type murmur3HashPicker struct {
 func (p *murmur3HashPicker) Pick(addrs []*resolver.Addr, _, key []byte) (*resolver.Addr, error) {
 	n := len(addrs)
 	if n == 0 {
-		return nil, errors.Wrap(resolver.ErrInvalidAddress, "no available address")
+		return nil, fmt.Errorf("no available address: %w", resolver.ErrInvalidAddress)
 	}
 	if n == 1 {
 		return addrs[0], nil

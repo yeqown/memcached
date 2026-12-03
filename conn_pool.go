@@ -2,12 +2,11 @@ package memcached
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	multierror "github.com/hashicorp/go-multierror"
-	"github.com/pkg/errors"
 )
 
 // The connPool holds a pool of connections to one memcached server instance
@@ -93,7 +92,7 @@ func (p *connPool) close() error {
 	var err error
 	for _, cn := range idle {
 		if ce := cn.Close(); ce != nil {
-			err = multierror.Append(err, errors.Wrap(ce, "close idle connection failed"))
+			err = errors.Join(err, fmt.Errorf("close idle connection failed: %w", ce))
 		}
 		p.releaseSlot()
 	}
@@ -148,7 +147,7 @@ func (p *connPool) get(ctx context.Context) (memcachedConn, error) {
 		if closed {
 			err = errors.New("connection pool is closed")
 			if closeErr := cn.Close(); closeErr != nil {
-				err = multierror.Append(err, closeErr)
+				err = errors.Join(err, closeErr)
 			}
 			p.releaseSlot()
 			return nil, err

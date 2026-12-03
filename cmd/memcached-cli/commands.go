@@ -1,11 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/pkg/errors"
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 
@@ -296,7 +296,7 @@ func newKVGetsCommand() *cobra.Command {
 					memcached.MetaGetFlagReturnHitBefore(),
 				)
 				if err != nil {
-					fmt.Printf("Encounter an error while getting key '%s': %v\n", key, errors.Cause(err))
+					fmt.Printf("Encounter an error while getting key '%s': %v\n", key, err)
 					continue
 				}
 
@@ -487,7 +487,7 @@ func ignoreMemcachedError(err error) error {
 
 	for _, memErr := range memErrs {
 		if errors.Is(err, memErr) {
-			fmt.Printf("Memcached Error: %v\n", errors.Cause(err))
+			fmt.Printf("Memcached Error: %v\n", err)
 			return nil
 		}
 	}

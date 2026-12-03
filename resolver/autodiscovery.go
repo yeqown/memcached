@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	pkgerrors "github.com/pkg/errors"
 )
 
 // ErrStaleConfig reports a configuration older than one already observed for
@@ -98,7 +96,7 @@ func (r *AutoDiscovery) Resolve(ctx context.Context, target string) (result Reso
 		if contextErr := ctx.Err(); contextErr != nil {
 			return emptyResolveResult, nextResolveAt, contextErr
 		}
-		return emptyResolveResult, nextResolveAt, pkgerrors.Wrap(err, "getting discovery connection failed")
+		return emptyResolveResult, nextResolveAt, fmt.Errorf("getting discovery connection failed: %w", err)
 	}
 
 	result, err = r.fetch(attemptCtx, conn)
@@ -163,7 +161,7 @@ func (r *AutoDiscovery) getConn(ctx context.Context, target string) (net.Conn, e
 
 	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
 	if err != nil {
-		return nil, pkgerrors.Wrap(err, "dialing discovery endpoint failed")
+		return nil, fmt.Errorf("dialing discovery endpoint failed: %w", err)
 	}
 
 	r.conn = conn
@@ -234,7 +232,7 @@ func readConfigResponse(ctx context.Context, r *bufio.Reader) (ResolveResult, er
 	seen := make(map[Addr]struct{})
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
-			return emptyResolveResult, pkgerrors.Wrap(err, "context canceled while reading config response")
+			return emptyResolveResult, fmt.Errorf("context canceled while reading config response: %w", err)
 		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -269,10 +267,10 @@ func readConfigResponse(ctx context.Context, r *bufio.Reader) (ResolveResult, er
 		result.Addrs = append(result.Addrs, addrs...)
 	}
 	if err := ctx.Err(); err != nil {
-		return emptyResolveResult, pkgerrors.Wrap(err, "context canceled while reading config response")
+		return emptyResolveResult, fmt.Errorf("context canceled while reading config response: %w", err)
 	}
 	if err := scanner.Err(); err != nil {
-		return emptyResolveResult, pkgerrors.Wrap(err, "reading config response failed")
+		return emptyResolveResult, fmt.Errorf("reading config response failed: %w", err)
 	}
 	return emptyResolveResult, fmt.Errorf("%w: %w", ErrMalformedResponse, io.ErrUnexpectedEOF)
 }

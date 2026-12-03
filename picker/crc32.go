@@ -1,9 +1,8 @@
 package picker
 
 import (
+	"fmt"
 	"hash/crc32"
-
-	"github.com/pkg/errors"
 
 	"github.com/yeqown/memcached/resolver"
 )
@@ -15,7 +14,7 @@ type crc32HashPicker struct{}
 func (p *crc32HashPicker) Pick(addrs []*resolver.Addr, _, key []byte) (*resolver.Addr, error) {
 	n := len(addrs)
 	if n == 0 {
-		return nil, errors.Wrap(resolver.ErrInvalidAddress, "no available address")
+		return nil, fmt.Errorf("no available address: %w", resolver.ErrInvalidAddress)
 	}
 	if n == 1 {
 		return addrs[0], nil
