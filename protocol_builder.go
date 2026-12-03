@@ -483,9 +483,7 @@ func (resp *response) read1(rr memcachedConn) error {
 				return err
 			}
 
-			// Meta VA responses frame the payload by size, not by line breaks.
-			// Values may contain embedded CRLF; reading another line would truncate
-			// them and leave unread bytes on pooled connections.
+			// VA responses include a sized data block after the header line.
 			if size, ok := parseMetaVASize(line); ok {
 				resp.rawLines = append(resp.rawLines, line)
 				block, err := readSizedCRLFBlock(rr, size)
@@ -546,7 +544,6 @@ func (resp *response) read2(rr memcachedConn) error {
 			line = parseUDPHeader(line)
 		}
 
-		// FIXED(@yeqown): The end line also should be added to the rawLines.
 		if bytes.Equal(line, resp.specEndLine) {
 			resp.rawLines = append(resp.rawLines, line)
 			break
