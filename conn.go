@@ -127,8 +127,7 @@ func (c *conn) readLine(delim byte) ([]byte, error) {
 	return readExactLine(c.rr, delim)
 }
 
-// readExactLine reads through delim and returns a slice with cap == len so
-// retained response lines do not keep oversized bufio growth buffers alive.
+// readExactLine reads through delim into a newly allocated slice with cap == len.
 func readExactLine(r *bufio.Reader, delim byte) ([]byte, error) {
 	line, err := r.ReadSlice(delim)
 	switch {
