@@ -781,7 +781,7 @@ func parseMetaItemDebug(lines [][]byte, item *MetaItemDebug) error {
 }
 
 func buildMetaNoOpCommand() (*request, *response) {
-	req := buildRequest([]byte("mn"), nil, []byte("noop\r\n"))
+	req := buildRequest([]byte("mn"), nil, []byte("mn\r\n"))
 	resp := buildLimitedLineResponse(1)
 	return req, resp
 }
