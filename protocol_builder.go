@@ -405,10 +405,8 @@ func (resp *response) recv(ctx context.Context, rr memcachedConn, readTimeout ti
 	case endIndicatorNoReply:
 		return nil
 	case endIndicatorLimitedLines:
-		// FIXME(@yeqown): read limited line would block waiting for the response
-		//  But there's no more lines to read, since error encountered.
-		// 	.e.g: "EN kfoo\r\n" means the key "foo" does not exist, but the client
-		//  maybe want 2 lines, but only 1 line to read.
+		// Fault lines (e.g. "EN kfoo\r\n") short-circuit in read1 so we do not
+		// block waiting for limitedLines when the server already ended the reply.
 		return resp.read1(rr)
 	case endIndicatorSpecificEndLine:
 		return resp.read2(rr)
@@ -465,6 +463,9 @@ func parseUDPHeader(line []byte) []byte {
 }
 
 // read1 reads the response from the connection with limited lines.
+// On the first line, common fault statuses return immediately so callers that
+// expected a multi-line body (e.g. MetaGet with value) do not wait for more
+// lines that the server will never send.
 func (resp *response) read1(rr memcachedConn) error {
 	read := 0
 	for read < int(resp.limitedLines) {

@@ -168,6 +168,21 @@ func Test_UDPReceive(t *testing.T) {
 	}
 }
 
+func Test_LimitedLineFaultEarlyExit(t *testing.T) {
+	// MetaGet with value expects 2 lines, but a miss is a single EN line.
+	// The next response on the pooled connection must remain unread.
+	cn := newTestConn([]byte("EN kfoo\r\nMN\r\n"))
+	resp := buildLimitedLineResponse(2)
+	defer resp.release()
+
+	require.ErrorIs(t, resp.recv(context.Background(), cn, 0), ErrNotFound)
+	assert.Empty(t, resp.rawLines)
+
+	leftover, err := cn.readLine('\n')
+	require.NoError(t, err)
+	assert.Equal(t, []byte("MN\r\n"), leftover)
+}
+
 func Test_ProtocolFaultLines(t *testing.T) {
 	for _, tt := range []struct {
 		line    string
