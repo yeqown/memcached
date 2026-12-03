@@ -226,7 +226,7 @@ func (c *testConn) readLine(delim byte) ([]byte, error) {
 	if c.readErr != nil {
 		return nil, c.readErr
 	}
-	return c.reader.ReadBytes(delim)
+	return readExactLine(c.reader, delim)
 }
 
 func (c *testConn) Close() error {
@@ -255,3 +255,45 @@ func (c *testConn) release() error {
 }
 
 func createTestConn(context.Context) (memcachedConn, error) { return newTestConn(), nil }
+
+func TestReadExactLineCapacity(t *testing.T) {
+	short := []byte("VALUE key 0 5\r\n")
+	long := append(bytes.Repeat([]byte("x"), 8192), '\n')
+
+	for _, tt := range []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "short line", raw: short},
+		{name: "line longer than bufio buffer", raw: long},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := bufio.NewReader(bytes.NewReader(tt.raw))
+			line, err := readExactLine(r, '\n')
+			require.NoError(t, err)
+			require.Equal(t, tt.raw, line)
+			require.Equal(t, len(line), cap(line), "retained lines must not keep spare capacity")
+		})
+	}
+}
+
+func BenchmarkReadExactLine(b *testing.B) {
+	payload := bytes.Repeat([]byte("STAT pid 42\r\n"), 64)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r := bufio.NewReader(bytes.NewReader(payload))
+		for {
+			line, err := readExactLine(r, '\n')
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				b.Fatal(err)
+			}
+			if len(line) == 0 {
+				b.Fatal("empty line")
+			}
+		}
+	}
+}

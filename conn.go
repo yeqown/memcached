@@ -124,7 +124,32 @@ func (c *conn) readLine(delim byte) ([]byte, error) {
 		return nil, errors.New("connection is closed")
 	}
 
-	return c.rr.ReadBytes(delim)
+	return readExactLine(c.rr, delim)
+}
+
+// readExactLine reads through delim and returns a slice with cap == len so
+// retained response lines do not keep oversized bufio growth buffers alive.
+func readExactLine(r *bufio.Reader, delim byte) ([]byte, error) {
+	line, err := r.ReadSlice(delim)
+	switch {
+	case err == nil, errors.Is(err, io.EOF) && len(line) > 0:
+		out := make([]byte, len(line))
+		copy(out, line)
+		return out, err
+	case errors.Is(err, bufio.ErrBufferFull):
+		prefix := append([]byte(nil), line...)
+		rest, err := r.ReadBytes(delim)
+		out := make([]byte, len(prefix)+len(rest))
+		n := copy(out, prefix)
+		copy(out[n:], rest)
+		return out, err
+	case len(line) > 0:
+		out := make([]byte, len(line))
+		copy(out, line)
+		return out, err
+	default:
+		return nil, err
+	}
 }
 
 // Read reads data from the connection

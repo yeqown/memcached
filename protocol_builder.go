@@ -494,7 +494,6 @@ func (resp *response) read1(rr memcachedConn) error {
 func (resp *response) read2(rr memcachedConn) error {
 	read := 0
 	for {
-		// FIXME(@yeqown): read line would cost too much capacity.
 		line, err := rr.readLine('\n')
 		if err != nil {
 			return fmt.Errorf("dispatchRequest read: %w", err)
