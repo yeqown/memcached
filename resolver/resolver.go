@@ -13,12 +13,14 @@ import (
 // Resolver resolves a target to a complete list of data nodes. It must honor ctx,
 // but may recover a timeout by returning a complete cached result and nil error.
 // Explicit cancellation must still be returned as an error.
-// A nil nextResolveAt stops refreshing, including on error; transient failures
-// should return a retry time. Scheduling, backoff and source version validation
-// belong to Resolver. Returned addresses must not be modified concurrently with
-// their delivery. Resolvers must validate address syntax and return unique
-// network/address string identities. Resolvers control address order; topology
-// preserves the supplied order, which affects modulo routing.
+// A nil nextResolveAt stops refreshing, including on error. Transient failures
+// (including ctx.Err() from the attempt deadline) should return a retry time;
+// use NextRetry. AutoDiscovery always returns a next time, even on error.
+// Scheduling, backoff and source version validation belong to Resolver.
+// Returned addresses must not be modified concurrently with their delivery.
+// Resolvers must validate address syntax and return unique network/address
+// string identities. Resolvers control address order; topology preserves the
+// supplied order, which affects modulo routing.
 // Client owns the Resolver's lifetime and calls Close when Client closes or
 // initialization fails. Each Resolver must be dedicated to one client.
 type Resolver interface {
