@@ -57,12 +57,9 @@ func newTopology(
 	resolveTimeout time.Duration,
 	makeNode func(*resolver.Addr) *node,
 	metrics *telemetry.Metrics,
-	probe ...probeConfig,
+	probe probeConfig,
 ) (*topology, error) {
-	var cfg probeConfig
-	if len(probe) > 0 {
-		cfg = probe[0]
-	}
+	cfg := probe
 	if cfg.interval > 0 && cfg.failureThreshold <= 0 {
 		cfg.failureThreshold = 1
 	}

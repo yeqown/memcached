@@ -64,6 +64,8 @@ That sets `MaxLifetime` to 30m, `MaxIdleTimeout` to 5m, and topology-owned `vers
 
 Probing is independent of resolver refresh. Each member sends `version` through its own pool; after the consecutive failure threshold, topology excludes it from picker candidates while keeping it in membership and continuing to probe. A successful probe restores eligibility. When every node is excluded, routing returns `ErrNoEligibleNodes` and background probes continue. Broadcast commands still target the full membership.
 
+Probes share that per-node pool with application requests. Under pool contention, a slow connection checkout can burn the probe timeout before `version` is sent (even with `MaxConns` greater than 1). The timeout still counts as a probe failure and can exclude an otherwise healthy node from routing. A dedicated probe connection is a possible future option if that contention matters in your deployment.
+
 Type-assert `ClusterStatus` for readiness without throwaway probe clients:
 
 ```go

@@ -203,6 +203,13 @@ func WithMaxIdleTimeout(d time.Duration) ClientOption {
 // Non-positive interval disables probing. failureThreshold is consecutive probe
 // failures before a node is excluded from routing; values <= 0 become 1 when
 // probing is enabled.
+//
+// Probes borrow from the same per-node pool as application requests. A slow
+// connection checkout can exhaust the probe timeout before version is sent,
+// even with MaxConns greater than 1. That timeout counts toward the failure
+// threshold and can remove an otherwise healthy node from routing. A dedicated
+// probe connection is a possible future option if contention with application
+// traffic becomes a problem.
 func WithHealthProbe(interval time.Duration, failureThreshold int) ClientOption {
 	return func(o *clientOptions) {
 		if interval <= 0 {
