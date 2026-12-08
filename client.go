@@ -37,10 +37,11 @@ type Client interface {
 // Kept off Client so existing Client implementations stay source-compatible.
 type ClusterStatus interface {
 	// LiveServers returns a snapshot of topology addresses currently eligible
-	// for routing. Use it for readiness without throwaway probe clients.
+	// for routing. Empty after Close. Use it for readiness without throwaway
+	// probe clients.
 	LiveServers() []resolver.Addr
 	// DeadServers returns topology addresses currently excluded from routing by
-	// consecutive probe failures. Empty when probing is disabled.
+	// consecutive probe failures. Empty when probing is disabled or after Close.
 	DeadServers() []resolver.Addr
 }
 

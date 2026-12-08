@@ -46,6 +46,33 @@ func TestTopologyProbeExcludesAfterThreshold(t *testing.T) {
 	})
 }
 
+func TestClientCloseClearsClusterStatus(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		good := resolver.NewAddr("tcp", "good:11211")
+		bad := resolver.NewAddr("tcp", "bad:11211")
+		const interval = 20 * time.Millisecond
+		c := newTestClient(t, []*resolver.Addr{good, bad}, WithHealthProbe(interval, 1))
+		setPoolDials(c, map[resolver.Addr]func(context.Context) (memcachedConn, error){
+			*good: func(context.Context) (memcachedConn, error) {
+				return newTestConn([]byte("VERSION good\r\n")), nil
+			},
+			*bad: func(context.Context) (memcachedConn, error) {
+				return nil, io.ErrClosedPipe
+			},
+		})
+
+		synctest.Wait()
+		time.Sleep(interval)
+		synctest.Wait()
+		require.Equal(t, []resolver.Addr{*good}, c.LiveServers())
+		require.Equal(t, []resolver.Addr{*bad}, c.DeadServers())
+
+		require.NoError(t, c.Close())
+		require.Empty(t, c.LiveServers())
+		require.Empty(t, c.DeadServers())
+	})
+}
+
 func TestTopologyProbeRestoresAfterSuccess(t *testing.T) {
 	addr := resolver.NewAddr("tcp", "a:11211")
 	top := newTestTopology(t, []*resolver.Addr{addr})

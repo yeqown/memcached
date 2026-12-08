@@ -114,12 +114,11 @@ func (t *topology) probingEnabled() bool {
 // pickNode keeps routing and lookup on the same membership under a read lock.
 // The caller borrows after unlocking; removal may then reject the borrow.
 func (t *topology) pickNode(p picker.Picker, cmd, key []byte) (*node, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	if t.closed.Load() {
 		return nil, ErrClientClosed
 	}
-
-	t.mu.RLock()
-	defer t.mu.RUnlock()
 
 	addrs := t.cachedAddrs
 	if t.probingEnabled() {
@@ -145,12 +144,11 @@ func (t *topology) pickNode(p picker.Picker, cmd, key []byte) (*node, error) {
 
 // allNodes captures one broadcast's targets. It neither borrows nor executes.
 func (t *topology) allNodes() ([]*node, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	if t.closed.Load() {
 		return nil, ErrClientClosed
 	}
-
-	t.mu.RLock()
-	defer t.mu.RUnlock()
 	nodes := make([]*node, 0, len(t.cachedAddrs))
 	for _, addr := range t.cachedAddrs {
 		if addr == nil {
@@ -256,9 +254,16 @@ func (t *topology) rebuildEligibleLocked() {
 }
 
 func (t *topology) close() error {
+	t.mu.Lock()
 	if swapped := t.closed.CompareAndSwap(false, true); !swapped {
+		t.mu.Unlock()
 		return nil
 	}
+	nodes := t.nodes
+	t.nodes = nil
+	t.cachedAddrs = nil
+	t.eligibleAddrs = nil
+	t.mu.Unlock()
 
 	t.cancelFn()
 
@@ -267,13 +272,6 @@ func (t *topology) close() error {
 	if re := t.resolver.Close(); re != nil {
 		err = errors.Join(err, fmt.Errorf("resolver close: %w", re))
 	}
-
-	t.mu.RLock()
-	nodes := make([]*node, 0, len(t.nodes))
-	for _, n := range t.nodes {
-		nodes = append(nodes, n)
-	}
-	t.mu.RUnlock()
 
 	for _, n := range nodes {
 		if ne := n.close(); ne != nil {

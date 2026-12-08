@@ -560,7 +560,9 @@ func TestTopologyCloseRejectsLateResolveSuccess(t *testing.T) {
 		require.ErrorIs(t, err, ErrClientClosed, "a late result must not publish after shutdown")
 		_, closedErr := top.allNodes()
 		require.ErrorIs(t, closedErr, ErrClientClosed)
-		require.Equal(t, "a:11211", topologyView(top).addrs[0].Address, "a late result must not replace retained fields")
+		view := topologyView(top)
+		require.Empty(t, view.addrs, "a late result must not restore membership after shutdown")
+		require.Empty(t, view.nodes)
 	})
 }
 
