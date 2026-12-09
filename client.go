@@ -23,8 +23,7 @@ type Client interface {
 	basicTextProtocolCommander
 	metaTextProtocolCommander
 	statisticsTextProtocolCommander
-	// TODO: support rawTextProtocolCommander
-	// rawTextProtocolCommander
+	rawTextProtocolCommander
 }
 
 // ClusterStatus reports published membership with probe quarantine applied.

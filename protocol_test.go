@@ -367,6 +367,21 @@ func Test_buildSimpleCommands(t *testing.T) {
 	}
 }
 
+func Test_buildRawCommand(t *testing.T) {
+	req, resp := buildRawCommand("get key", endIndicatorSpecificEndLine, 0)
+	defer releaseReqAndResp(req, resp)
+	assert.Equal(t, "get key\r\n", string(req.raw))
+	assert.Equal(t, []byte("raw"), req.cmd)
+	assert.Equal(t, endIndicatorSpecificEndLine, resp.endIndicator)
+	assert.Equal(t, "END\r\n", string(resp.specEndLine))
+
+	req2, resp2 := buildRawCommand("version\r\n", endIndicatorLimitedLines, 1)
+	defer releaseReqAndResp(req2, resp2)
+	assert.Equal(t, "version\r\n", string(req2.raw))
+	assert.Equal(t, endIndicatorLimitedLines, resp2.endIndicator)
+	assert.Equal(t, uint8(1), resp2.limitedLines)
+}
+
 func Test_parseArithmetic(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

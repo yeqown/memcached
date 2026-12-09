@@ -765,6 +765,22 @@ func buildStatsCommand(subCommand string) (*request, *response) {
 }
 
 func buildRawCommand(rawCommand string, indicator responseEndIndicator, lines int) (*request, *response) {
-	_, _, _ = rawCommand, indicator, lines
-	panic("IMPLEMENT ME!!!")
+	raw := []byte(rawCommand)
+	if !bytes.HasSuffix(raw, _CRLFBytes) {
+		raw = withCRLF(raw)
+	}
+	req := buildRequest([]byte("raw"), nil, raw)
+
+	switch indicator {
+	case endIndicatorNoReply:
+		return req, buildNoReplyResponse()
+	case endIndicatorLimitedLines:
+		n := uint8(1)
+		if lines >= 1 && lines <= 255 {
+			n = uint8(lines)
+		}
+		return req, buildLimitedLineResponse(n)
+	default:
+		return req, buildSpecEndLineResponse(_EndCRLFBytes, lines)
+	}
 }
