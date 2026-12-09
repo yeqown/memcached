@@ -52,30 +52,51 @@ func forecastCommonFaultLine(line []byte) error {
 	case bytes.Equal(line, []byte("ERROR\r\n")):
 		return ErrNonexistentCommand
 	case bytes.HasPrefix(line, []byte("CLIENT_ERROR")):
-		message := string(line[12 : len(line)-2])
-		return fmt.Errorf("%s: %w", message, ErrClientError)
+		return parseTextErrorLine(line, []byte("CLIENT_ERROR"), ErrClientError)
 	case bytes.HasPrefix(line, []byte("SERVER_ERROR")):
-		message := string(line[12 : len(line)-2])
-		return fmt.Errorf("%s: %w", message, ErrServerError)
+		return parseTextErrorLine(line, []byte("SERVER_ERROR"), ErrServerError)
 	case bytes.Equal(line, []byte("NOT_FOUND\r\n")):
 		return ErrNotFound
 	case bytes.Equal(line, []byte("EXISTS\r\n")):
 		return ErrExists
 	case bytes.Equal(line, []byte("NOT_STORED\r\n")):
 		return ErrNotStored
-	//	meta ERROR lines
-	case bytes.HasPrefix(line, []byte("NF")):
-		return ErrNotFound
-	case bytes.HasPrefix(line, []byte("NS")):
-		return ErrNotStored
-	case bytes.HasPrefix(line, []byte("EX")):
-		return ErrExists
-	case bytes.HasPrefix(line, []byte("EN")):
-		return ErrNotFound
+	}
 
+	for _, status := range []struct {
+		code []byte
+		err  error
+	}{
+		{code: []byte("NF"), err: ErrNotFound},
+		{code: []byte("NS"), err: ErrNotStored},
+		{code: []byte("EX"), err: ErrExists},
+		{code: []byte("EN"), err: ErrNotFound},
+	} {
+		if !bytes.HasPrefix(line, status.code) {
+			continue
+		}
+		if validMetaStatusLine(line, len(status.code)) {
+			return status.err
+		}
+		return fmt.Errorf("invalid meta status line: %w", ErrMalformedResponse)
 	}
 
 	return nil
+}
+
+func parseTextErrorLine(line, status []byte, target error) error {
+	messageStart := len(status) + 1
+	if len(line) < messageStart+2 || line[len(status)] != ' ' || !bytes.HasSuffix(line, _CRLFBytes) {
+		return fmt.Errorf("invalid %s line: %w", status, ErrMalformedResponse)
+	}
+	return fmt.Errorf("%s: %w", line[messageStart:len(line)-2], target)
+}
+
+func validMetaStatusLine(line []byte, statusLen int) bool {
+	if !bytes.HasSuffix(line, _CRLFBytes) {
+		return false
+	}
+	return len(line) == statusLen+2 || len(line) > statusLen+2 && line[statusLen] == ' '
 }
 
 const (

@@ -193,6 +193,12 @@ func Test_ProtocolFaultLines(t *testing.T) {
 		{line: "ERROR\r\n", wantErr: ErrNonexistentCommand},
 		{line: "CLIENT_ERROR invalid key\r\n", wantErr: ErrClientError},
 		{line: "SERVER_ERROR unavailable\r\n", wantErr: ErrServerError},
+		{line: "CLIENT_ERROR\r\n", wantErr: ErrMalformedResponse},
+		{line: "CLIENT_ERROR\n", wantErr: ErrMalformedResponse},
+		{line: "CLIENT_ERRORX\r\n", wantErr: ErrMalformedResponse},
+		{line: "SERVER_ERROR\r\n", wantErr: ErrMalformedResponse},
+		{line: "SERVER_ERROR\n", wantErr: ErrMalformedResponse},
+		{line: "SERVER_ERRORX\r\n", wantErr: ErrMalformedResponse},
 		{line: "NOT_FOUND\r\n", wantErr: ErrNotFound},
 		{line: "NOT_STORED\r\n", wantErr: ErrNotStored},
 		{line: "EXISTS\r\n", wantErr: ErrExists},
@@ -200,6 +206,10 @@ func Test_ProtocolFaultLines(t *testing.T) {
 		{line: "EN kfoo\r\n", wantErr: ErrNotFound},
 		{line: "NS O42\r\n", wantErr: ErrNotStored},
 		{line: "EX c42\r\n", wantErr: ErrExists},
+		{line: "ENERGY\r\n", wantErr: ErrMalformedResponse},
+		{line: "EXTRA\r\n", wantErr: ErrMalformedResponse},
+		{line: "NSOMETHING\r\n", wantErr: ErrMalformedResponse},
+		{line: "NF\n", wantErr: ErrMalformedResponse},
 	} {
 		t.Run(strings.TrimSpace(tt.line), func(t *testing.T) {
 			err := forecastCommonFaultLine([]byte(tt.line))
