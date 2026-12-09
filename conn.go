@@ -124,6 +124,8 @@ func (c *conn) readLine(delim byte) ([]byte, error) {
 		return nil, errors.New("connection is closed")
 	}
 
+	// ReadBytes assembles buffered fragments into an exact-length result, so
+	// callers do not retain the reader's backing buffer or spare capacity.
 	return c.rr.ReadBytes(delim)
 }
 

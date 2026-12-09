@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -255,3 +256,17 @@ func (c *testConn) release() error {
 }
 
 func createTestConn(context.Context) (memcachedConn, error) { return newTestConn(), nil }
+
+func TestConnReadLineReturnsExactCapacity(t *testing.T) {
+	for _, size := range []int{16, 4096, 8192} {
+		t.Run(fmt.Sprintf("size_%d", size), func(t *testing.T) {
+			raw := append(bytes.Repeat([]byte("x"), size), '\n')
+			c := &conn{rr: bufio.NewReaderSize(bytes.NewReader(raw), 4096)}
+
+			line, err := c.readLine('\n')
+			require.NoError(t, err)
+			require.Equal(t, raw, line)
+			require.Equal(t, len(line), cap(line))
+		})
+	}
+}
