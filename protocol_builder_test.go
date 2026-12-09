@@ -168,6 +168,21 @@ func Test_UDPReceive(t *testing.T) {
 	}
 }
 
+func Test_LimitedLineFaultEarlyExit(t *testing.T) {
+	// MetaGet with value expects 2 lines, but a miss is a single EN line.
+	// The next response on the pooled connection must remain unread.
+	cn := newTestConn([]byte("EN kfoo\r\nMN\r\n"))
+	resp := buildLimitedLineResponse(2)
+	defer resp.release()
+
+	require.ErrorIs(t, resp.recv(context.Background(), cn, 0), ErrNotFound)
+	assert.Empty(t, resp.rawLines)
+
+	leftover, err := cn.readLine('\n')
+	require.NoError(t, err)
+	assert.Equal(t, []byte("MN\r\n"), leftover)
+}
+
 func Test_ProtocolFaultLines(t *testing.T) {
 	for _, tt := range []struct {
 		line    string
@@ -178,6 +193,12 @@ func Test_ProtocolFaultLines(t *testing.T) {
 		{line: "ERROR\r\n", wantErr: ErrNonexistentCommand},
 		{line: "CLIENT_ERROR invalid key\r\n", wantErr: ErrClientError},
 		{line: "SERVER_ERROR unavailable\r\n", wantErr: ErrServerError},
+		{line: "CLIENT_ERROR\r\n", wantErr: ErrMalformedResponse},
+		{line: "CLIENT_ERROR\n", wantErr: ErrMalformedResponse},
+		{line: "CLIENT_ERRORX\r\n", wantErr: ErrMalformedResponse},
+		{line: "SERVER_ERROR\r\n", wantErr: ErrMalformedResponse},
+		{line: "SERVER_ERROR\n", wantErr: ErrMalformedResponse},
+		{line: "SERVER_ERRORX\r\n", wantErr: ErrMalformedResponse},
 		{line: "NOT_FOUND\r\n", wantErr: ErrNotFound},
 		{line: "NOT_STORED\r\n", wantErr: ErrNotStored},
 		{line: "EXISTS\r\n", wantErr: ErrExists},
@@ -185,6 +206,10 @@ func Test_ProtocolFaultLines(t *testing.T) {
 		{line: "EN kfoo\r\n", wantErr: ErrNotFound},
 		{line: "NS O42\r\n", wantErr: ErrNotStored},
 		{line: "EX c42\r\n", wantErr: ErrExists},
+		{line: "ENERGY\r\n", wantErr: ErrMalformedResponse},
+		{line: "EXTRA\r\n", wantErr: ErrMalformedResponse},
+		{line: "NSOMETHING\r\n", wantErr: ErrMalformedResponse},
+		{line: "NF\n", wantErr: ErrMalformedResponse},
 	} {
 		t.Run(strings.TrimSpace(tt.line), func(t *testing.T) {
 			err := forecastCommonFaultLine([]byte(tt.line))

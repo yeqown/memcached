@@ -52,30 +52,51 @@ func forecastCommonFaultLine(line []byte) error {
 	case bytes.Equal(line, []byte("ERROR\r\n")):
 		return ErrNonexistentCommand
 	case bytes.HasPrefix(line, []byte("CLIENT_ERROR")):
-		message := string(line[12 : len(line)-2])
-		return fmt.Errorf("%s: %w", message, ErrClientError)
+		return parseTextErrorLine(line, []byte("CLIENT_ERROR"), ErrClientError)
 	case bytes.HasPrefix(line, []byte("SERVER_ERROR")):
-		message := string(line[12 : len(line)-2])
-		return fmt.Errorf("%s: %w", message, ErrServerError)
+		return parseTextErrorLine(line, []byte("SERVER_ERROR"), ErrServerError)
 	case bytes.Equal(line, []byte("NOT_FOUND\r\n")):
 		return ErrNotFound
 	case bytes.Equal(line, []byte("EXISTS\r\n")):
 		return ErrExists
 	case bytes.Equal(line, []byte("NOT_STORED\r\n")):
 		return ErrNotStored
-	//	meta ERROR lines
-	case bytes.HasPrefix(line, []byte("NF")):
-		return ErrNotFound
-	case bytes.HasPrefix(line, []byte("NS")):
-		return ErrNotStored
-	case bytes.HasPrefix(line, []byte("EX")):
-		return ErrExists
-	case bytes.HasPrefix(line, []byte("EN")):
-		return ErrNotFound
+	}
 
+	for _, status := range []struct {
+		code []byte
+		err  error
+	}{
+		{code: []byte("NF"), err: ErrNotFound},
+		{code: []byte("NS"), err: ErrNotStored},
+		{code: []byte("EX"), err: ErrExists},
+		{code: []byte("EN"), err: ErrNotFound},
+	} {
+		if !bytes.HasPrefix(line, status.code) {
+			continue
+		}
+		if validMetaStatusLine(line, len(status.code)) {
+			return status.err
+		}
+		return fmt.Errorf("invalid meta status line: %w", ErrMalformedResponse)
 	}
 
 	return nil
+}
+
+func parseTextErrorLine(line, status []byte, target error) error {
+	messageStart := len(status) + 1
+	if len(line) < messageStart+2 || line[len(status)] != ' ' || !bytes.HasSuffix(line, _CRLFBytes) {
+		return fmt.Errorf("invalid %s line: %w", status, ErrMalformedResponse)
+	}
+	return fmt.Errorf("%s: %w", line[messageStart:len(line)-2], target)
+}
+
+func validMetaStatusLine(line []byte, statusLen int) bool {
+	if !bytes.HasSuffix(line, _CRLFBytes) {
+		return false
+	}
+	return len(line) == statusLen+2 || len(line) > statusLen+2 && line[statusLen] == ' '
 }
 
 const (
@@ -405,10 +426,6 @@ func (resp *response) recv(ctx context.Context, rr memcachedConn, readTimeout ti
 	case endIndicatorNoReply:
 		return nil
 	case endIndicatorLimitedLines:
-		// FIXME(@yeqown): read limited line would block waiting for the response
-		//  But there's no more lines to read, since error encountered.
-		// 	.e.g: "EN kfoo\r\n" means the key "foo" does not exist, but the client
-		//  maybe want 2 lines, but only 1 line to read.
 		return resp.read1(rr)
 	case endIndicatorSpecificEndLine:
 		return resp.read2(rr)
@@ -464,7 +481,8 @@ func parseUDPHeader(line []byte) []byte {
 	return line[8:]
 }
 
-// read1 reads the response from the connection with limited lines.
+// read1 reads up to limitedLines from the connection. The first line is checked
+// for common fault statuses and returns early when one is found.
 func (resp *response) read1(rr memcachedConn) error {
 	read := 0
 	for read < int(resp.limitedLines) {
@@ -504,7 +522,6 @@ func (resp *response) read2(rr memcachedConn) error {
 			line = parseUDPHeader(line)
 		}
 
-		// FIXED(@yeqown): The end line also should be added to the rawLines.
 		if bytes.Equal(line, resp.specEndLine) {
 			resp.rawLines = append(resp.rawLines, line)
 			break
