@@ -168,6 +168,25 @@ func Test_UDPReceive(t *testing.T) {
 	}
 }
 
+func Test_MetaVAReceiveWithEmbeddedCRLF(t *testing.T) {
+	value := []byte("hello\r\nworld") // 12 bytes
+	header := []byte("VA 12 c1\r\n")
+	trailer := []byte("MN\r\n") // leftover that must remain unread by the VA response
+	payload := append(append(append([]byte{}, header...), value...), '\r', '\n')
+	payload = append(payload, trailer...)
+
+	cn := newTestConn(payload)
+	resp := buildLimitedLineResponse(2)
+	defer resp.release()
+
+	require.NoError(t, resp.recv(context.Background(), cn, 0))
+	require.Equal(t, [][]byte{header, append(value, '\r', '\n')}, resp.rawLines)
+
+	leftover, err := cn.readLine('\n')
+	require.NoError(t, err)
+	assert.Equal(t, trailer, leftover)
+}
+
 func Test_ProtocolFaultLines(t *testing.T) {
 	for _, tt := range []struct {
 		line    string

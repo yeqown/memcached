@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"sync"
@@ -481,6 +482,17 @@ func (resp *response) read1(rr memcachedConn) error {
 			if err = forecastCommonFaultLine(line); err != nil {
 				return err
 			}
+
+			// VA responses include a sized data block after the header line.
+			if size, ok := parseMetaVASize(line); ok {
+				resp.rawLines = append(resp.rawLines, line)
+				block, err := readSizedCRLFBlock(rr, size)
+				if err != nil {
+					return err
+				}
+				resp.rawLines = append(resp.rawLines, block)
+				return nil
+			}
 		}
 
 		resp.rawLines = append(resp.rawLines, line)
@@ -488,6 +500,34 @@ func (resp *response) read1(rr memcachedConn) error {
 	}
 
 	return nil
+}
+
+// parseMetaVASize extracts the data-block size from a meta "VA <size> ..." header.
+func parseMetaVASize(line []byte) (uint64, bool) {
+	parts := bytes.Split(trimCRLF(line), _SpaceBytes)
+	if len(parts) < 2 || !bytes.Equal(parts[0], []byte("VA")) {
+		return 0, false
+	}
+	size, err := parseUintFromBytesWidth(parts[1], 32)
+	if err != nil {
+		return 0, false
+	}
+	return size, true
+}
+
+// readSizedCRLFBlock reads size bytes followed by a CRLF trailer.
+func readSizedCRLFBlock(rr io.Reader, size uint64) ([]byte, error) {
+	if size > uint64(math.MaxInt-2) {
+		return nil, fmt.Errorf("data block too large: %w", ErrMalformedResponse)
+	}
+	buf := make([]byte, size+2)
+	if _, err := io.ReadFull(rr, buf); err != nil {
+		return nil, fmt.Errorf("dispatchRequest read: %w", err)
+	}
+	if !bytes.HasSuffix(buf, _CRLFBytes) {
+		return nil, fmt.Errorf("missing data block trailer: %w", ErrMalformedResponse)
+	}
+	return buf, nil
 }
 
 // read2 reads the response from the connection with specific end line.
@@ -504,7 +544,6 @@ func (resp *response) read2(rr memcachedConn) error {
 			line = parseUDPHeader(line)
 		}
 
-		// FIXED(@yeqown): The end line also should be added to the rawLines.
 		if bytes.Equal(line, resp.specEndLine) {
 			resp.rawLines = append(resp.rawLines, line)
 			break

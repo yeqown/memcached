@@ -1248,6 +1248,9 @@ func TestClientMetaCommands(t *testing.T) {
 		{"get", "mg key c f t v\r\n", "VA 5 c42 f7 t60\r\nvalue\r\n", func(c *client) (*MetaItem, error) {
 			return c.MetaGet(t.Context(), []byte("key"), MetaGetFlagReturnValue(), MetaGetFlagReturnTTL(), MetaGetFlagReturnCAS())
 		}, MetaItem{Key: []byte("key"), Value: []byte("value"), TTL: 60, Flags: 7, CAS: 42, Size: 5}},
+		{"get embedded CRLF", "mg key f v\r\n", "VA 12\r\nhello\r\nworld\r\n", func(c *client) (*MetaItem, error) {
+			return c.MetaGet(t.Context(), []byte("key"), MetaGetFlagReturnValue())
+		}, MetaItem{Key: []byte("key"), Value: []byte("hello\r\nworld"), Size: 12}},
 		{"delete", "md key\r\n", "HD\r\n", func(c *client) (*MetaItem, error) { return c.MetaDelete(t.Context(), []byte("key")) }, MetaItem{Key: []byte("key")}},
 		{"arithmetic", "ma key D3 c v\r\n", "VA 2 c42\r\n12\r\n", func(c *client) (*MetaItem, error) {
 			return c.MetaArithmetic(t.Context(), []byte("key"), 3, MetaArithmeticFlagReturnValue(), MetaArithmeticFlagReturnCAS())
@@ -1261,6 +1264,12 @@ func TestClientMetaCommands(t *testing.T) {
 			require.Equal(t, [][]byte{[]byte(test.wire)}, raw.writes)
 		})
 	}
+
+	t.Run("noop", func(t *testing.T) {
+		raw := newTestConn([]byte("MN\r\n"))
+		require.NoError(t, clientWithConn(t, raw).MetaNoOp(t.Context()))
+		require.Equal(t, [][]byte{[]byte("mn\r\n")}, raw.writes)
+	})
 }
 
 func TestClientDebugAndStats(t *testing.T) {

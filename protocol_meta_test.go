@@ -358,6 +358,16 @@ func Test_buildMetaDebugCommand(t *testing.T) {
 	}
 }
 
+func Test_buildMetaNoOpCommand(t *testing.T) {
+	req, resp := buildMetaNoOpCommand()
+	defer releaseReqAndResp(req, resp)
+
+	assert.Equal(t, "mn\r\n", string(req.raw))
+	assert.Equal(t, []byte("mn"), req.cmd)
+	assert.Equal(t, endIndicatorLimitedLines, resp.endIndicator)
+	assert.Equal(t, uint8(1), resp.limitedLines)
+}
+
 func Test_parseMetaItemDebug(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
