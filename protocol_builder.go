@@ -503,6 +503,7 @@ func (resp *response) read2(rr memcachedConn) error {
 			line = parseUDPHeader(line)
 		}
 
+		// FIXED(@yeqown): The end line also should be added to the rawLines.
 		if bytes.Equal(line, resp.specEndLine) {
 			resp.rawLines = append(resp.rawLines, line)
 			break
