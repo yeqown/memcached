@@ -14,6 +14,16 @@ import (
 	"github.com/yeqown/memcached/telemetry"
 )
 
+// probeConfig configures optional background node health probing.
+// A non-positive Interval disables probing.
+type probeConfig struct {
+	interval         time.Duration
+	failureThreshold int
+	readTimeout      time.Duration
+	writeTimeout     time.Duration
+	enableUDP        bool
+}
+
 // topology owns discovery and node membership. Routing uses cached addresses;
 // each node owns borrowing, returning and draining its connections.
 type topology struct {
@@ -24,10 +34,17 @@ type topology struct {
 	resolver       resolver.Resolver
 	metrics        *telemetry.Metrics
 
-	mu          sync.RWMutex
-	cachedAddrs []*resolver.Addr // immutable until replaced by an update
-	nodes       map[resolver.Addr]*node
-	generation  uint64
+	probeInterval         time.Duration
+	probeFailureThreshold int
+	probeReadTimeout      time.Duration
+	probeWriteTimeout     time.Duration
+	probeEnableUDP        bool
+
+	mu            sync.RWMutex
+	cachedAddrs   []*resolver.Addr // immutable until replaced by an update
+	eligibleAddrs []*resolver.Addr // routing candidates when probing is enabled
+	nodes         map[resolver.Addr]*node
+	generation    uint64
 
 	closed   atomic.Bool
 	cancelFn context.CancelFunc
@@ -40,7 +57,13 @@ func newTopology(
 	resolveTimeout time.Duration,
 	makeNode func(*resolver.Addr) *node,
 	metrics *telemetry.Metrics,
+	probe probeConfig,
 ) (*topology, error) {
+	cfg := probe
+	if cfg.interval > 0 && cfg.failureThreshold <= 0 {
+		cfg.failureThreshold = 1
+	}
+
 	lifetimeCtx, lifetimeCancel := context.WithCancel(context.Background())
 	t := &topology{
 		target:   target,
@@ -49,6 +72,12 @@ func newTopology(
 		resolveTimeout: resolveTimeout,
 		resolver:       r,
 		metrics:        metrics,
+
+		probeInterval:         cfg.interval,
+		probeFailureThreshold: cfg.failureThreshold,
+		probeReadTimeout:      cfg.readTimeout,
+		probeWriteTimeout:     cfg.writeTimeout,
+		probeEnableUDP:        cfg.enableUDP,
 
 		mu:          sync.RWMutex{},
 		cachedAddrs: nil,
@@ -71,21 +100,35 @@ func newTopology(
 	if nextAt != nil {
 		go t.resolverLoop(lifetimeCtx, nextAt)
 	}
+	if t.probingEnabled() {
+		go t.probeLoop(lifetimeCtx)
+	}
 
 	return t, nil
+}
+
+func (t *topology) probingEnabled() bool {
+	return t != nil && t.probeInterval > 0
 }
 
 // pickNode keeps routing and lookup on the same membership under a read lock.
 // The caller borrows after unlocking; removal may then reject the borrow.
 func (t *topology) pickNode(p picker.Picker, cmd, key []byte) (*node, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	if t.closed.Load() {
 		return nil, ErrClientClosed
 	}
 
-	t.mu.RLock()
-	defer t.mu.RUnlock()
+	addrs := t.cachedAddrs
+	if t.probingEnabled() {
+		addrs = t.eligibleAddrs
+		if len(addrs) == 0 {
+			return nil, ErrNoEligibleNodes
+		}
+	}
 
-	addr, err := p.Pick(t.cachedAddrs, cmd, key)
+	addr, err := p.Pick(addrs, cmd, key)
 	if err != nil {
 		return nil, fmt.Errorf("pick node failed: %w", err)
 	}
@@ -101,12 +144,11 @@ func (t *topology) pickNode(p picker.Picker, cmd, key []byte) (*node, error) {
 
 // allNodes captures one broadcast's targets. It neither borrows nor executes.
 func (t *topology) allNodes() ([]*node, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	if t.closed.Load() {
 		return nil, ErrClientClosed
 	}
-
-	t.mu.RLock()
-	defer t.mu.RUnlock()
 	nodes := make([]*node, 0, len(t.cachedAddrs))
 	for _, addr := range t.cachedAddrs {
 		if addr == nil {
@@ -166,6 +208,8 @@ func (t *topology) apply(ctx context.Context, result resolver.ResolveResult) err
 		n := t.nodes[*addr]
 		if n == nil {
 			n = t.makeNode(addr)
+			n.eligible = true
+			n.probeFailures = 0
 		}
 		nodes[*addr] = n
 	}
@@ -178,6 +222,7 @@ func (t *topology) apply(ctx context.Context, result resolver.ResolveResult) err
 		}
 	}
 	t.cachedAddrs, t.nodes, t.generation = addrs, nodes, result.Generation
+	t.rebuildEligibleLocked()
 	t.mu.Unlock()
 
 	for _, n := range removed {
@@ -189,10 +234,36 @@ func (t *topology) apply(ctx context.Context, result resolver.ResolveResult) err
 	return nil
 }
 
+func (t *topology) rebuildEligibleLocked() {
+	if !t.probingEnabled() {
+		t.eligibleAddrs = nil
+		return
+	}
+	eligible := make([]*resolver.Addr, 0, len(t.cachedAddrs))
+	for _, addr := range t.cachedAddrs {
+		if addr == nil {
+			continue
+		}
+		n := t.nodes[*addr]
+		if n == nil || !n.eligible {
+			continue
+		}
+		eligible = append(eligible, addr)
+	}
+	t.eligibleAddrs = eligible
+}
+
 func (t *topology) close() error {
+	t.mu.Lock()
 	if swapped := t.closed.CompareAndSwap(false, true); !swapped {
+		t.mu.Unlock()
 		return nil
 	}
+	nodes := t.nodes
+	t.nodes = nil
+	t.cachedAddrs = nil
+	t.eligibleAddrs = nil
+	t.mu.Unlock()
 
 	t.cancelFn()
 
@@ -201,13 +272,6 @@ func (t *topology) close() error {
 	if re := t.resolver.Close(); re != nil {
 		err = errors.Join(err, fmt.Errorf("resolver close: %w", re))
 	}
-
-	t.mu.RLock()
-	nodes := make([]*node, 0, len(t.nodes))
-	for _, n := range t.nodes {
-		nodes = append(nodes, n)
-	}
-	t.mu.RUnlock()
 
 	for _, n := range nodes {
 		if ne := n.close(); ne != nil {
@@ -242,6 +306,10 @@ func (t *topology) resolve(ctx context.Context) (nextAt *time.Time, err error) {
 	return nextAt, err
 }
 
+// minResolveBackoff prevents a past or zero nextResolveAt from spinning the
+// refresh loop with immediate re-resolves.
+const minResolveBackoff = time.Second
+
 func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 	if nextAt == nil {
 		return
@@ -249,7 +317,7 @@ func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 
 	var (
 		err   error
-		timer = time.NewTimer(time.Until(*nextAt))
+		timer = time.NewTimer(resolveDelay(nextAt, time.Now()))
 	)
 
 	defer func() {
@@ -257,7 +325,7 @@ func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 	}()
 
 	for nextAt != nil {
-		timer.Reset(time.Until(*nextAt))
+		timer.Reset(resolveDelay(nextAt, time.Now()))
 
 		select {
 		case <-ctx.Done():
@@ -273,4 +341,69 @@ func (t *topology) resolverLoop(ctx context.Context, nextAt *time.Time) {
 			log.Printf("topology: resolve failed: %v", err)
 		}
 	}
+}
+
+// resolveDelay returns how long to wait before the next resolve. Schedules at
+// or before now are clamped to minResolveBackoff so expired times do not
+// collapse into a busy loop. Short positive intervals are preserved.
+func resolveDelay(nextAt *time.Time, now time.Time) time.Duration {
+	if nextAt == nil {
+		return 0
+	}
+	d := nextAt.Sub(now)
+	if d <= 0 {
+		return minResolveBackoff
+	}
+	return d
+}
+
+// liveServers returns membership addresses currently eligible for routing.
+// When probing is disabled, that is the full membership snapshot.
+func (t *topology) liveServers() []resolver.Addr {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	addrs := t.cachedAddrs
+	if t.probingEnabled() {
+		addrs = t.eligibleAddrs
+	}
+	return cloneAddrs(addrs)
+}
+
+// deadServers returns membership addresses currently excluded from routing.
+// When probing is disabled, the result is empty.
+func (t *topology) deadServers() []resolver.Addr {
+	if !t.probingEnabled() {
+		return nil
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make([]resolver.Addr, 0, len(t.cachedAddrs))
+	for _, addr := range t.cachedAddrs {
+		if addr == nil {
+			continue
+		}
+		n := t.nodes[*addr]
+		if n == nil || n.eligible {
+			continue
+		}
+		out = append(out, *addr)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cloneAddrs(addrs []*resolver.Addr) []resolver.Addr {
+	if len(addrs) == 0 {
+		return nil
+	}
+	out := make([]resolver.Addr, 0, len(addrs))
+	for _, addr := range addrs {
+		if addr == nil {
+			continue
+		}
+		out = append(out, *addr)
+	}
+	return out
 }

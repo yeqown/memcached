@@ -78,7 +78,8 @@ _lint: _tools
 	$(GOLANGCI_LINT) run $(GO_PACKAGES)
 
 _cognit: _tools
-	$(GOCOGNIT) -over $(GOCOGNIT_OVER) -ignore '_test\.go$$' $$(go list -f '{{.Dir}}' $(GO_PACKAGES))
+	# Ignore tests and vendored JS (Wails frontend) so repo-root package walks stay first-party.
+	$(GOCOGNIT) -over $(GOCOGNIT_OVER) -ignore '_test\.go$$|node_modules' $$(go list -f '{{.Dir}}' $(GO_PACKAGES))
 
 _nilaway: _tools
 	$(NILAWAY) $(NILAWAY_FLAGS) ./...

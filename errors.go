@@ -13,6 +13,9 @@ var (
 	// ErrInstanceAbnormal is returned when a node no longer accepts new requests.
 	// The name is retained for API compatibility.
 	ErrInstanceAbnormal = errors.New("instance is abnormal")
+	// ErrNoEligibleNodes is returned when health probing is enabled and every
+	// member is currently excluded from routing. Background probes continue.
+	ErrNoEligibleNodes = errors.New("no eligible nodes")
 )
 
 // Argument and address validation.

@@ -292,7 +292,7 @@ func TestTopologyIdleCloseDoesNotDelayRefresh(t *testing.T) {
 		})
 		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node {
 			return newTestNode(t, addr, 4)
-		}, nil)
+		}, nil, probeConfig{})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, top.close()) }()
 		removed := topologyView(top).nodes[*a]
@@ -340,7 +340,7 @@ func TestTopologyResolverScheduleAndError(t *testing.T) {
 				return resolver.ResolveResult{Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")}}, nil, nil
 			}
 		})
-		top, err := newTopology(t.Context(), "http://directory", r, 5*time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
+		top, err := newTopology(t.Context(), "http://directory", r, 5*time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil, probeConfig{})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, top.close()) }()
 		synctest.Wait()
@@ -371,7 +371,7 @@ func TestTopologyResolverNilErrorScheduleStopsRefresh(t *testing.T) {
 			}
 			return resolver.ResolveResult{}, nil, errors.New("stop refreshing")
 		})
-		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
+		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil, probeConfig{})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, top.close()) }()
 		time.Sleep(time.Minute)
@@ -400,7 +400,7 @@ func TestTopologyResolverTimeoutAndClose(t *testing.T) {
 					next := time.Now().Add(time.Minute)
 					return resolver.ResolveResult{Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")}}, &next, nil
 				})
-				top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
+				top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil, probeConfig{})
 				if initial {
 					require.ErrorIs(t, err, context.DeadlineExceeded)
 					require.ErrorIs(t, <-resolveErrors, context.DeadlineExceeded)
@@ -431,7 +431,7 @@ func TestTopologyCloseStopsScheduledResolve(t *testing.T) {
 			next := time.Now().Add(time.Minute)
 			return resolver.ResolveResult{Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")}}, &next, nil
 		})
-		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
+		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil, probeConfig{})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, top.close()) }()
 		synctest.Wait()
@@ -494,7 +494,7 @@ func TestTopologyResolverBackgroundTimeoutAndRetry(t *testing.T) {
 			}
 			return resolver.ResolveResult{Generation: 2, Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "b:11211")}}, nil, nil
 		})
-		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
+		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil, probeConfig{})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, top.close()) }()
 		initial := topologyView(top)
@@ -560,7 +560,9 @@ func TestTopologyCloseRejectsLateResolveSuccess(t *testing.T) {
 		require.ErrorIs(t, err, ErrClientClosed, "a late result must not publish after shutdown")
 		_, closedErr := top.allNodes()
 		require.ErrorIs(t, closedErr, ErrClientClosed)
-		require.Equal(t, "a:11211", topologyView(top).addrs[0].Address, "a late result must not replace retained fields")
+		view := topologyView(top)
+		require.Empty(t, view.addrs, "a late result must not restore membership after shutdown")
+		require.Empty(t, view.nodes)
 	})
 }
 
@@ -608,7 +610,7 @@ func TestTopologyOwnsResolverClose(t *testing.T) {
 				}
 				return resolver.ResolveResult{Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")}}, nil, nil
 			}}
-			top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil)
+			top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, nil, probeConfig{})
 			if initialFailure {
 				require.Error(t, err)
 			} else {
@@ -672,7 +674,7 @@ func newTestTopology(t *testing.T, addrs []*resolver.Addr, metrics ...*telemetry
 	}
 	top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node {
 		return newTestNode(t, addr, 4)
-	}, m)
+	}, m, probeConfig{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, top.close()) })
 	return top
@@ -725,7 +727,7 @@ func TestTopologyEmitsDiscoveryMetrics(t *testing.T) {
 				}}, nil, nil
 			}
 		})
-		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, telemetry.NewConfig(telemetry.WithMeterProvider(meter.Provider())).Metrics())
+		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node { return newTestNode(t, addr, 4) }, telemetry.NewConfig(telemetry.WithMeterProvider(meter.Provider())).Metrics(), probeConfig{})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, top.close()) })
 		require.NotNil(t, top.metrics)
@@ -937,4 +939,42 @@ type blockingTopologyMeterProvider struct {
 
 func (p blockingTopologyMeterProvider) Meter(string, ...metric.MeterOption) metric.Meter {
 	return p.meter
+}
+
+func TestResolveDelayClampsPastSchedule(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	past := now.Add(-time.Minute)
+	require.Equal(t, minResolveBackoff, resolveDelay(&past, now))
+	require.Equal(t, minResolveBackoff, resolveDelay(&now, now))
+
+	soon := now.Add(time.Millisecond)
+	require.Equal(t, time.Millisecond, resolveDelay(&soon, now))
+	future := now.Add(5 * time.Second)
+	require.Equal(t, 5*time.Second, resolveDelay(&future, now))
+	require.Equal(t, time.Duration(0), resolveDelay(nil, now))
+}
+
+func TestTopologyPastScheduleUsesMinBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		r := resolverFunc(func(context.Context, string) (resolver.ResolveResult, *time.Time, error) {
+			calls.Add(1)
+			past := time.Now().Add(-time.Hour)
+			return resolver.ResolveResult{Addrs: []*resolver.Addr{resolver.NewAddr("tcp", "a:11211")}}, &past, nil
+		})
+		top, err := newTopology(t.Context(), "directory", r, time.Second, func(addr *resolver.Addr) *node {
+			return newTestNode(t, addr, 4)
+		}, nil, probeConfig{})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, top.close()) }()
+
+		synctest.Wait()
+		require.EqualValues(t, 1, calls.Load())
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		require.EqualValues(t, 1, calls.Load(), "past schedule must not re-resolve immediately")
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		require.EqualValues(t, 2, calls.Load(), "past schedule retries after min backoff")
+	})
 }

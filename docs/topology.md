@@ -9,6 +9,7 @@ flowchart TD
     Client[client] -->|pickNode / allNodes| Topology[topology]
     Topology -->|Resolve / Close| Resolver[resolver]
     Topology -->|create / remove| Node[node]
+    Topology -->|probeLoop / recordProbeResult| Node
     Client -->|getConn / borrowedConn.release| Node
     Node -->|get / put / close / stats| Pool[connPool]
     Pool --> Conn[conn]
@@ -19,13 +20,18 @@ flowchart TD
 ## Responsibilities
 
 - `client` owns command execution, the configured Picker, request telemetry and
-  concurrent broadcast execution/error aggregation.
+  concurrent broadcast execution/error aggregation. It delegates node selection to
+  topology and does not track per-node health from request I/O.
 - `topology` owns the discovery target, Resolver, attempt timeout, injected
-  `makeNode(addr) *node` dependency, membership map and `cachedAddrs`. It publishes
-  membership, routing inputs and source generation together under an RWMutex.
+  `makeNode(addr) *node` dependency, membership map, `cachedAddrs` and optional
+  health probing. It publishes membership, eligible routing candidates and source
+  generation together under an RWMutex. When probing is enabled, `pickNode` uses
+  `eligibleAddrs`; an empty candidate list returns `ErrNoEligibleNodes` while
+  background probes continue. Removed members drop their health state with the node.
 - `node` owns its immutable network/address identity, direct connection and
   authentication configuration, lifecycle and connection pool. It proxies every
-  borrow and return, and initiates pool shutdown.
+  borrow and return, runs a single `version` probe through its pool, and
+  initiates pool shutdown.
 - `connPool` owns connection creation, reuse, capacity, idle cleanup, physical
   closing and resource counters. Its stats expose `Closed` and `TotalConns`;
   it does not manage membership or node lifecycle.
@@ -41,8 +47,16 @@ Pool creation is lazy with respect to sockets: new nodes connect on demand.
 
 For an ordinary request, `client.pickConn` calls `topology.pickNode` with the
 configured Picker. Topology runs routing and node lookup against the same
-membership while holding its read lock. It releases the lock before any pool
-wait or network operation. There is no retained view or node reference count.
+membership snapshot while holding its read lock, using full membership when
+probing is off and eligible candidates when probing is on. It releases the lock
+before any pool wait or network operation. There is no retained view or node
+reference count.
+
+Optional background probing runs on a separate loop from resolver refresh.
+`topology.probeLoop` calls `node.probe` (a `version` command through the node's
+pool) and `topology.recordProbeResult` to update consecutive failure counts and
+rebuild `eligibleAddrs`. New members start eligible. Crossing the failure
+threshold excludes a node from routing; a successful probe restores it.
 
 `client.dispatchRequest` starts telemetry before calling `client.pickConn`, so
 routing, pool waits, dialing and request I/O are included. Node checks availability
@@ -117,7 +131,8 @@ attempt timeout with valid cached data; topology accepts a successful result eve
 when the attempt context has expired. Explicit cancellation handling belongs to
 Resolver. Refreshes are serial, so no additional resolve mutex is needed. Errors
 keep the previous topology; the returned schedule controls retries, and nil stops
-refreshes even on error.
+refreshes even on error. Schedules at or before now wait at least one second
+before the next attempt so expired times do not busy-loop.
 
 Network/address identity compares the supplied strings directly. Different
 hostname, IP or port spellings are distinct identities and use separate pools.
