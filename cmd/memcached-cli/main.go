@@ -15,7 +15,7 @@ import (
 
 var (
 	// Release builds override version with -ldflags="-X main.version=...".
-	version = "v1.5.0"
+	version = "v1.6.0"
 	logger  = newLogger()
 )
 
@@ -134,6 +134,7 @@ func runAsREPL(timeout time.Duration, servers, hashStrategy string) error {
 		prompt.OptionTitle("memcached-cli"),
 		prompt.OptionPrefix(">>> "),
 		prompt.OptionInputTextColor(prompt.Yellow),
+		prompt.OptionMaxSuggestion(uint16(repl.suggestionLimit())),
 	)
 
 	p.Run()
@@ -246,17 +247,22 @@ func newHistoryCommand() *cobra.Command {
 		Use:   "history",
 		Short: "Show command history",
 		Long:  "Display or search kv command history",
-		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+		Args:  cobra.NoArgs,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			cmd.Root().PersistentPreRun(cmd, args)
-
 			manager, err := newContextManager()
 			if err != nil {
-				logger.Warnf("failed to create context manager: %v", err)
+				return fmt.Errorf("failed to create context manager: %w", err)
 			}
 			storeContextManager(cmd, manager)
+			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			history := getContextManager(cmd, false).getHistoryManager()
+			if history == nil {
+				fmt.Println("History is not available.")
+				return nil
+			}
 			results := history.search(keyword, since, until, limit)
 
 			if len(results) == 0 {

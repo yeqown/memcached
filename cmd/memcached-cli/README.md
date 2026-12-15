@@ -64,3 +64,38 @@ memcached-cli
 ```
 
 You can use `memcached-cli -h` to see all available commands and options.
+
+### Command history
+
+In the REPL, type a command and a key prefix such as `get user:`. The menu
+shows up to five distinct keys from past `get` commands, most recent first.
+Keep typing to narrow the matches. Press Tab to select a key, Tab or the arrow
+keys to cycle through matches, and Enter to run the command. Completion only
+suggests keys, so typing a `set` value never brings up previous values.
+The completion index keeps the most recent 10,000 key occurrences by
+default. `history enable -m 500` changes this to 500 without deleting
+older records from the history file.
+
+Use `history` to browse one screen at a time. Add text to search commands and
+arguments by substring. The search is case-sensitive. Use `-p` to select a
+page and `-n` to request fewer rows. Long entries are shortened to fit the
+terminal width.
+
+```text
+>>> history
+>>> history user:
+>>> history user: -p 2
+>>> history get user: -n 5
+>>> history --since "2026-01-01 09:00:00" --until "2026-01-01 10:00:00"
+>>> history --help
+```
+
+The standalone `memcached-cli history` reads the same file and prints the
+latest 100 entries by default. Use `memcached-cli history -k user: -n 10`
+to filter its output.
+
+Recording is enabled by default. Command arguments, including `set` values,
+are saved in plain text in `~/.memcached-cli/.history`. Run `history disable`
+before entering sensitive data and `history enable` to resume recording.
+These settings apply immediately and persist across sessions. Disabling
+history leaves existing entries on disk.

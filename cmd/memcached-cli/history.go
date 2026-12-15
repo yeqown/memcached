@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ type kvCommandHistoryManager struct {
 	maxSize  int
 	disabled bool
 	file     *os.File // 保持文件句柄打开
+	keys     historyKeyIndex
 }
 
 func newHistoryManager(enabled bool, maxLines int) (*kvCommandHistoryManager, error) {
@@ -36,7 +39,7 @@ func newHistoryManager(enabled bool, maxLines int) (*kvCommandHistoryManager, er
 	}
 
 	// 以追加模式打开文件
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o644)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +83,27 @@ func (hm *kvCommandHistoryManager) addRecord(cmd string, args []string) error {
 	return hm.file.Sync()
 }
 
+// scanHistory reads a snapshot without moving the file offset used by other readers.
+// A set value can exceed bufio.Scanner's default token size.
+func (hm *kvCommandHistoryManager) scanHistory(start, end int64, visit func(kvCommandHistory)) error {
+	reader := bufio.NewReader(io.NewSectionReader(hm.file, start, end-start))
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil && err != io.EOF {
+			return err
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			if ts, parseErr := strconv.ParseInt(fields[0], 10, 64); parseErr == nil {
+				visit(kvCommandHistory{Timestamp: ts, Command: fields[1], Args: strings.Join(fields[2:], " ")})
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+	}
+}
+
 func (hm *kvCommandHistoryManager) search(keyword, since, until string, limit int) []kvCommandHistory {
 	if hm == nil || hm.disabled || hm.file == nil {
 		fmt.Println("History is not available.")
@@ -101,64 +125,28 @@ func (hm *kvCommandHistoryManager) search(keyword, since, until string, limit in
 		}
 	}
 
-	var results []kvCommandHistory
-	scanner := bufio.NewScanner(hm.file)
-
-	// 重置文件指针到开始位置
-	if _, err := hm.file.Seek(0, 0); err != nil {
+	info, err := hm.file.Stat()
+	if err != nil {
 		return nil
 	}
 
-	logger.Debugf("searching history, keyword=%s, since=%s(%d), until=%s(%d), limit=%d", keyword, since, startTime, until, endTime, limit)
-
-	// 读取并过滤记录
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" {
-			logger.Debugf("skipped empty line")
-			continue
+	var results []kvCommandHistory
+	err = hm.scanHistory(0, info.Size(), func(h kvCommandHistory) {
+		if (since != "" && h.Timestamp < startTime) || (until != "" && h.Timestamp > endTime) {
+			return
 		}
-
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			logger.Debugf("skiped invalid line(expected at least 2 fields): %s", line)
-			continue
+		if keyword == "" || strings.Contains(h.Command+" "+h.Args, keyword) {
+			results = append(results, h)
 		}
-
-		timestamp, err := strconv.ParseInt(fields[0], 10, 64)
-		if err != nil {
-			logger.Debugf("skiped invalid timestamp: %s", fields[0])
-			continue
-		}
-
-		// 时间范围过滤
-		if (since != "" && timestamp < startTime) || (until != "" && timestamp > endTime) {
-			logger.Debugf("skiped out of range timestamp: %d", timestamp)
-			continue
-		}
-
-		history := kvCommandHistory{
-			Timestamp: timestamp,
-			Command:   fields[1],
-		}
-
-		if len(fields) > 2 {
-			history.Args = strings.Join(fields[2:], " ")
-		}
-
-		// 关键词过滤
-		if keyword != "" &&
-			!strings.Contains(history.Command, keyword) &&
-			!strings.Contains(history.Args, keyword) {
-			logger.Debugf("skiped non-matching command: %s", line)
-			continue
-		}
-
-		results = append(results, history)
+	})
+	if err != nil {
+		logger.Warnf("failed to read history: %v", err)
+		return nil
 	}
 
-	// 按时间戳倒序排序
-	sort.Slice(results, func(i, j int) bool {
+	// Timestamps only have second precision. Keep later writes first for ties.
+	slices.Reverse(results)
+	sort.SliceStable(results, func(i, j int) bool {
 		return results[i].Timestamp > results[j].Timestamp
 	})
 

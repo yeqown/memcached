@@ -25,6 +25,38 @@ type contextManager struct {
 	resetCurrent   func() string // callback to reset current context before saving
 }
 
+type storedConfig struct {
+	Current         string              `json:"current"`
+	HistoryMaxLines int                 `json:"history_max_lines"`
+	HistoryEnabled  bool                `json:"history_enabled"`
+	Contexts        map[string]*Context `json:"contexts"`
+}
+
+func readConfig(path string) (storedConfig, error) {
+	cfg := storedConfig{Contexts: make(map[string]*Context)}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		cfg.HistoryMaxLines = 10000
+		cfg.HistoryEnabled = true
+		return cfg, nil
+	}
+	if err != nil {
+		return storedConfig{}, err
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return storedConfig{}, err
+	}
+	return cfg, nil
+}
+
+func (cfg storedConfig) save(path string) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
 // newContextManager creates a new context manager
 func newContextManager() (*contextManager, error) {
 	home, err := os.UserHomeDir()
@@ -37,18 +69,28 @@ func newContextManager() (*contextManager, error) {
 		return nil, err
 	}
 
-	m := &contextManager{
-		mu:              sync.RWMutex{},
-		contexts:        make(map[string]*Context, 4),
-		current:         "",
-		path:            path,
-		historyMaxLines: 10000,
-		historyEnabled:  true,
-		currentClient:   nil,
-	}
-
-	if err := m.initialize(); err != nil && !os.IsNotExist(err) {
+	cfg, err := readConfig(path)
+	if err != nil {
 		return nil, err
+	}
+	m := &contextManager{
+		contexts:        cfg.Contexts,
+		current:         cfg.Current,
+		path:            path,
+		historyMaxLines: cfg.HistoryMaxLines,
+		historyEnabled:  cfg.HistoryEnabled,
+	}
+	if m.current != "" {
+		m.currentClient, err = createClient(m.contexts[m.current])
+		if err != nil {
+			return nil, err
+		}
+	}
+	if m.historyEnabled {
+		m.historyManager, err = newHistoryManager(true, m.historyMaxLines)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return m, nil
@@ -64,49 +106,6 @@ func (m *contextManager) close() error {
 	return nil
 }
 
-// initialize loads CLI config file and initialize current client while
-// the current is not empty.
-func (m *contextManager) initialize() error {
-	data, err := os.ReadFile(m.path)
-	if err != nil {
-		return err
-	}
-
-	var stored struct {
-		Current         string              `json:"current"`
-		HistoryMaxLines int                 `json:"history_max_lines"`
-		HistoryEnabled  bool                `json:"history_enabled"`
-		Contexts        map[string]*Context `json:"contexts"`
-	}
-
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return err
-	}
-
-	m.mu.Lock()
-	m.contexts = stored.Contexts
-	m.current = stored.Current
-	m.historyMaxLines = stored.HistoryMaxLines
-	m.historyEnabled = stored.HistoryEnabled
-	if m.current != "" {
-		m.currentClient, err = createClient(m.contexts[m.current])
-		if err != nil {
-			return err
-		}
-	}
-
-	if m.historyEnabled {
-		m.historyManager, err = newHistoryManager(m.historyEnabled, m.historyMaxLines)
-		if err != nil {
-			return err
-		}
-	}
-
-	m.mu.Unlock()
-
-	return nil
-}
-
 // save writes contexts to disk
 func (m *contextManager) save() error {
 	m.mu.RLock()
@@ -116,25 +115,14 @@ func (m *contextManager) save() error {
 		m.current = m.resetCurrent()
 	}
 
-	data, err := json.MarshalIndent(struct {
-		Current         string              `json:"current"`
-		HistoryMaxLines int                 `json:"history_max_lines"`
-		HistoryEnabled  bool                `json:"history_enabled"`
-		Contexts        map[string]*Context `json:"contexts"`
-	}{
+	logger.Debugf("saving context to %s, current=%s, contexts=%+v", m.path, m.current, m.contexts)
+	cfg := storedConfig{
 		Current:         m.current,
 		HistoryMaxLines: m.historyMaxLines,
 		HistoryEnabled:  m.historyEnabled,
 		Contexts:        m.contexts,
-	}, "", "  ")
-
-	logger.Debugf("saving context to %s, current=%s, contexts=%+v", m.path, m.current, m.contexts)
-
-	if err != nil {
-		return err
 	}
-
-	return os.WriteFile(m.path, data, 0o644)
+	return cfg.save(m.path)
 }
 
 // addTemporaryContext creates a new temporary context for interactive use
@@ -311,4 +299,34 @@ func (m *contextManager) getHistoryManager() *kvCommandHistoryManager {
 	}
 
 	return m.historyManager
+}
+
+func (m *contextManager) configureHistory(enabled bool, maxLines int) error {
+	// Only change history settings on disk. The REPL may be using a temporary
+	// server or a different context from the one saved by the CLI.
+	cfg, err := readConfig(m.path)
+	if err != nil {
+		return err
+	}
+	cfg.HistoryEnabled = enabled
+	cfg.HistoryMaxLines = maxLines
+
+	var history *kvCommandHistoryManager
+	if enabled {
+		history, err = newHistoryManager(true, maxLines)
+		if err != nil {
+			return err
+		}
+	}
+	if err := cfg.save(m.path); err != nil {
+		_ = history.close()
+		return err
+	}
+	if err := m.historyManager.close(); err != nil {
+		logger.Warnf("failed to close history: %v", err)
+	}
+	m.historyManager = history
+	m.historyEnabled = enabled
+	m.historyMaxLines = maxLines
+	return nil
 }

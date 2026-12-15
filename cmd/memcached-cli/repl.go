@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -14,8 +15,9 @@ import (
 )
 
 type replCommander struct {
-	cm      *contextManager
-	timeout time.Duration
+	cm         *contextManager
+	timeout    time.Duration
+	windowSize func() (cols, rows int)
 }
 
 func newREPLCommander(manager *contextManager, timeout time.Duration) (*replCommander, error) {
@@ -24,12 +26,21 @@ func newREPLCommander(manager *contextManager, timeout time.Duration) (*replComm
 	}
 
 	return &replCommander{
-		cm:      manager,
-		timeout: timeout,
+		cm:         manager,
+		timeout:    timeout,
+		windowSize: terminalSize,
 	}, nil
 }
 
 func (r *replCommander) commandCompleter(d prompt.Document) []prompt.Suggest {
+	before := strings.TrimLeft(d.TextBeforeCursor(), " \t")
+	if strings.ContainsAny(before, " \t") {
+		if d.TextAfterCursor() != "" {
+			return nil
+		}
+		return r.historySuggestions(before)
+	}
+
 	suggestions := []prompt.Suggest{
 		// context operations
 		{Text: "use", Description: "Switch to a different context"},
@@ -44,6 +55,7 @@ func (r *replCommander) commandCompleter(d prompt.Document) []prompt.Suggest {
 		{Text: "decr", Description: "Decrement value"},
 		{Text: "touch", Description: "Update expiration time"},
 		// other
+		{Text: "history", Description: "Show or search KV command history"},
 		{Text: "version", Description: "Show version information"},
 		{Text: "help", Description: "Show help message"},
 		{Text: "exit", Description: "Exit the program"},
@@ -95,6 +107,8 @@ func (r *replCommander) commandExecutor(line string) {
 	case "touch":
 		err = r.handleTouch(ctx, args)
 
+	case "history":
+		err = r.handleHistory(line)
 	case "version":
 		err = r.handleVersion(ctx)
 	case "help":
@@ -105,7 +119,9 @@ func (r *replCommander) commandExecutor(line string) {
 		fmt.Printf("Unknown command: %s\n", cmd)
 	}
 
-	if err != nil {
+	if errors.Is(err, memcached.ErrNotFound) {
+		fmt.Println("[NOT FOUND]")
+	} else if err = ignoreMemcachedError(err); err != nil {
 		fmt.Printf("Execution `%s` failed: %v\n", cmd, err)
 	}
 }
@@ -117,6 +133,14 @@ func (r *replCommander) getMemcachedClient() memcached.Client {
 	}
 
 	return client
+}
+
+func (r *replCommander) recordHistory(args []string) {
+	if history := r.cm.getHistoryManager(); history != nil {
+		if err := history.addRecord(args[0], args[1:]); err != nil {
+			logger.Warnf("failed to record history: %v", err)
+		}
+	}
 }
 
 /**
@@ -174,8 +198,9 @@ func (r *replCommander) handleGet(ctx context.Context, args []string) error {
 		memcached.MetaGetFlagReturnHitBefore(),
 	)
 	if err != nil {
-		return ignoreMemcachedError(err)
+		return err
 	}
+	r.recordHistory(args)
 	printMetaItem(item)
 	return nil
 }
@@ -193,8 +218,9 @@ func (r *replCommander) handleSet(ctx context.Context, args []string) error {
 	}
 
 	if err := r.getMemcachedClient().Set(ctx, args[1], []byte(args[2]), magicFlags, expiration); err != nil {
-		return ignoreMemcachedError(err)
+		return err
 	}
+	r.recordHistory(args)
 	fmt.Println("OK")
 	return nil
 }
@@ -205,8 +231,9 @@ func (r *replCommander) handleDelete(ctx context.Context, args []string) error {
 	}
 
 	if err := r.getMemcachedClient().Delete(ctx, args[1]); err != nil {
-		return ignoreMemcachedError(err)
+		return err
 	}
+	r.recordHistory(args)
 	fmt.Println("OK")
 	return nil
 }
@@ -224,8 +251,9 @@ func (r *replCommander) handleIncr(ctx context.Context, args []string) error {
 	}
 	newValue, err := r.getMemcachedClient().Incr(ctx, args[1], delta)
 	if err != nil {
-		return ignoreMemcachedError(err)
+		return err
 	}
+	r.recordHistory(args)
 	fmt.Printf("%d\n", newValue)
 	return nil
 }
@@ -243,8 +271,9 @@ func (r *replCommander) handleDecr(ctx context.Context, args []string) error {
 	}
 	newValue, err := r.getMemcachedClient().Decr(ctx, args[1], delta)
 	if err != nil {
-		return ignoreMemcachedError(err)
+		return err
 	}
+	r.recordHistory(args)
 	fmt.Printf("%d\n", newValue)
 	return nil
 }
@@ -259,8 +288,9 @@ func (r *replCommander) handleTouch(ctx context.Context, args []string) error {
 		return fmt.Errorf("invalid expiration format: %v", err)
 	}
 	if err := r.getMemcachedClient().Touch(ctx, args[1], time.Duration(expiration)*time.Second); err != nil {
-		return ignoreMemcachedError(err)
+		return err
 	}
+	r.recordHistory(args)
 	fmt.Println("OK")
 	return nil
 }
@@ -287,6 +317,10 @@ func (r *replCommander) handleMGet(ctx context.Context, args []string) error {
 			memcached.MetaGetFlagReturnLastAccessedTime(),
 			memcached.MetaGetFlagReturnHitBefore(),
 		)
+		if errors.Is(err, memcached.ErrNotFound) {
+			fmt.Printf("%s [NOT FOUND]\n", key)
+			continue
+		}
 		if err != nil {
 			fmt.Printf("Encounter error while getting key '%s': %v\n", key, err)
 			continue
@@ -295,6 +329,9 @@ func (r *replCommander) handleMGet(ctx context.Context, args []string) error {
 		items = append(items, item)
 	}
 
+	if len(items) > 0 {
+		r.recordHistory(args)
+	}
 	printMetaItems(items)
 
 	return nil
@@ -323,6 +360,10 @@ func (r *replCommander) handleHelp() {
 	fmt.Println("  decr <key> [delta] Decrement value")
 	fmt.Println("  touch <key> <exp> Update expiration time")
 
+	fmt.Println("  history [text]    Search history (-p for page, --help for options)")
+	fmt.Println("  Tab               Complete a key from recent commands, e.g. get user:")
+	fmt.Println("  history enable    Enable history recording")
+	fmt.Println("  history disable   Disable history recording")
 	fmt.Println("  help              Show this help message")
 	fmt.Println("  exit, quit        Exit the program")
 }

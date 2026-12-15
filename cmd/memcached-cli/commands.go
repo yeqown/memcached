@@ -506,12 +506,13 @@ func newHistoryEnableCommand() *cobra.Command {
 		Use:          "enable",
 		Short:        "Enable history recording",
 		Long:         "Enable history recording",
+		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			manager := getContextManager(cmd, false)
-			manager.historyEnabled = true
-			manager.historyMaxLines = int(historyMaxLines)
-			manager.save()
+			if err := manager.configureHistory(true, int(historyMaxLines)); err != nil {
+				return err
+			}
 			fmt.Println("History enabled!")
 			return nil
 		},
@@ -527,11 +528,13 @@ func newHistoryDisableCommand() *cobra.Command {
 		Use:          "disable",
 		Short:        "Disable history",
 		Long:         "Disable history",
+		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			manager := getContextManager(cmd, false)
-			manager.historyEnabled = false
-			manager.save()
+			if err := manager.configureHistory(false, manager.historyMaxLines); err != nil {
+				return err
+			}
 			fmt.Println("History disabled!")
 			return nil
 		},
