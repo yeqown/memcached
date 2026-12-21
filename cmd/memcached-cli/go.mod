@@ -6,13 +6,13 @@ require (
 	github.com/MakeNowJust/heredoc v1.0.0
 	github.com/c-bata/go-prompt v0.2.6
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
-	github.com/mattn/go-runewidth v0.0.24
+	github.com/mattn/go-runewidth v0.0.33
 	github.com/samber/lo v1.53.0
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.10
+	github.com/spf13/pflag v1.1.0
 	github.com/yeqown/log v1.3.1
 	github.com/yeqown/memcached v1.5.0
-	golang.org/x/term v0.45.0
+	golang.org/x/term v0.49.0
 )
 
 require (
@@ -35,6 +35,6 @@ require (
 	go.opentelemetry.io/otel v1.44.0 // indirect
 	go.opentelemetry.io/otel/metric v1.44.0 // indirect
 	go.opentelemetry.io/otel/trace v1.44.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.40.0 // indirect
 )
