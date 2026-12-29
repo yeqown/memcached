@@ -51,11 +51,11 @@ suite, and `-count=1` ensures Go contacts the daemon on each run.
 
 ## Other modules and benchmarks
 
-The root `./...` pattern does not enter nested Go modules. Run their checks from
-their own directories:
+The root `./...` pattern does not enter nested Go modules. Run their checks
+separately from the repository root.
 
 ```sh
-(cd cmd/gui && go test -race ./service/...)
+make gui-test
 (cd cmd/memcached-cli && go test ./...)
 (cd benchmark && go test -run '^$' -bench '^$' ./...)
 ```
@@ -71,9 +71,8 @@ make docker-down
 ```
 
 The checked-in `go.work` connects these modules to the current client checkout.
-Keep workspace mode enabled when checking working-tree changes. With
-`GOWORK=off`, nested modules use the released client version in their `go.mod`;
-the GUI additionally needs the current checkout's codec package. See
+Keep workspace mode enabled when checking working-tree changes. The GUI also
+references the root module by a relative replacement for standalone desktop builds. See
 [benchmark/README.md](../benchmark/README.md) for comparison and profiling
 commands.
 
@@ -107,3 +106,23 @@ or live compatibility. See [its setup instructions](../example/SASL/README.md).
 
 The integration suite checks classic and Meta value framing with embedded
 CRLF, NUL, and non-UTF-8 bytes, and verifies the Meta `mn` response.
+
+## Desktop compatibility
+
+To exercise connection switching, single and multi-key queries, CAS conflicts
+and key browsing, use a dedicated test instance with the LRU crawler enabled.
+
+```sh
+MEMCACHED_TEST_ADDR=127.0.0.1:11211 make gui-test
+```
+
+The desktop tests also accept comma-separated endpoints to check routing.
+
+For text authentication, mgdump and flush checks, the service test can start its own
+short-lived daemon on a private Unix socket. This test never sends a flush
+to `MEMCACHED_TEST_ADDR`. Use an absolute path to a local Memcached 1.6.37
+executable with ASCII authentication enabled.
+
+```sh
+(cd cmd/gui && MEMCACHED_TEST_BINARY="$(command -v memcached)" go test -race -count=1 -v ./service -run TestDisposableServer)
+```

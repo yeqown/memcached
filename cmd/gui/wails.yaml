@@ -1,0 +1,17 @@
+version: 3
+project:
+  name: memcached-gui
+  product_name: Memcached
+  identifier: com.wails.memcached-gui
+  icon: build/appicon.png
+  version: 1.0.0
+  native: true
+frontend:
+  disabled: true
+darwin:
+  minimum_version: "12.0"
+  formats: []
+windows:
+  formats: []
+linux:
+  formats: []

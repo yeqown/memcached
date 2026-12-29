@@ -50,25 +50,6 @@ updates:
     ignore:
       - dependency-name: github.com/yeqown/memcached
 
-  - package-ecosystem: npm
-    directory: /cmd/gui/frontend
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      gui-npm:
-        patterns:
-          - "*"
-    ignore:
-      # Bleibt bei TS4; später manueller Sprung auf TS6 — kein Auto-Bump (auch nicht auf 7)
-      - dependency-name: typescript
-        update-types:
-          - version-update:semver-major
-      - dependency-name: typescript
-        versions:
-          - "7.x"
-
   - package-ecosystem: gomod
     directory: /example
     schedule:
