@@ -11,6 +11,20 @@ import (
 	mc "github.com/yeqown/memcached"
 )
 
+// Numeric flags carry positive decimal values. M carries a mode token,
+// which is interpreted separately for arithmetic and storage.
+func metaFlagNumber(flag string) (uint64, bool) {
+	if !strings.Contains("CEFNORTJD", flag[:1]) {
+		return 0, flag[0] == 'M' || len(flag) == 1
+	}
+	bits := 64
+	if strings.Contains("FNRT", flag[:1]) {
+		bits = 32
+	}
+	n, err := strconv.ParseUint(flag[1:], 10, bits)
+	return n, err == nil && n != 0
+}
+
 func meta(ctx context.Context, c mc.Client, q Request) (*mc.MetaItem, string, error) {
 	var get []mc.MetaGetOption
 	var set []mc.MetaSetOption
@@ -28,18 +42,8 @@ func meta(ctx context.Context, c mc.Client, q Request) (*mc.MetaItem, string, er
 			return nil, "", bad
 		}
 		seen[letter] = true
-		var n uint64
-		if strings.Contains("CEFNORTJD", f[:1]) {
-			bits := 64
-			if strings.Contains("FNRT", f[:1]) {
-				bits = 32
-			}
-			var e error
-			n, e = strconv.ParseUint(f[1:], 10, bits)
-			if e != nil || n == 0 {
-				return nil, "", bad
-			}
-		} else if letter != 'M' && len(f) != 1 {
+		n, valid := metaFlagNumber(f)
+		if !valid {
 			return nil, "", bad
 		}
 		switch letter {
@@ -162,9 +166,13 @@ func meta(ctx context.Context, c mc.Client, q Request) (*mc.MetaItem, string, er
 	if err != nil {
 		return nil, "", err
 	}
+	return item, formatMeta(q.Key, item, seen), nil
+}
+
+func formatMeta(key string, item *mc.MetaItem, seen map[byte]bool) string {
 	var b strings.Builder
 	if seen['k'] {
-		fmt.Fprintf(&b, "k   %s\n", q.Key)
+		fmt.Fprintf(&b, "k   %s\n", key)
 	}
 	for _, v := range []struct {
 		code  byte
@@ -189,5 +197,5 @@ func meta(ctx context.Context, c mc.Client, q Request) (*mc.MetaItem, string, er
 	if seen['v'] {
 		fmt.Fprintf(&b, "\n%s", strconv.Quote(string(item.Value)))
 	}
-	return item, b.String(), nil
+	return b.String()
 }

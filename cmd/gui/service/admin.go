@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	mc "github.com/yeqown/memcached"
 )
 
 type Command struct {
@@ -82,15 +80,7 @@ func (s *Session) Admin(ctx context.Context, targets []Member, all bool, name, a
 			}
 			return errors.Join(append(errs, err)...)
 		}
-		if name == "flush_all" && args == "" {
-			var c mc.Client
-			c, err = s.node(ctx, m.Address)
-			if err == nil {
-				err = c.FlushAll(ctx)
-			}
-		} else {
-			err = s.lines(ctx, m.Address, cmd, args, emit)
-		}
+		err = s.runAdminCommand(ctx, m.Address, cmd, args, emit)
 		if err != nil {
 			status := "ERROR"
 			if cmd.Writes && Unconfirmed(err) {
@@ -104,6 +94,18 @@ func (s *Session) Admin(ctx context.Context, targets []Member, all bool, name, a
 	}
 	return errors.Join(errs...)
 }
+
+func (s *Session) runAdminCommand(ctx context.Context, target string, cmd Command, args string, emit func(string)) error {
+	if cmd.Name != "flush_all" || args != "" {
+		return s.lines(ctx, target, cmd, args, emit)
+	}
+	c, err := s.node(ctx, target)
+	if err != nil {
+		return err
+	}
+	return c.FlushAll(ctx)
+}
+
 func (s *Session) lines(ctx context.Context, target string, cmd Command, args string, emit func(string)) error {
 	network, addr, ok := strings.Cut(target, "://")
 	if !ok || s.Profile.UDP {

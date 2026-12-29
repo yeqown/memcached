@@ -234,31 +234,7 @@ func (a *state) profiles() element {
 		inlineButton(button(t("高级设置", "Advanced"), "sliders-horizontal", f.Ghost, func() { a.advanced = !a.advanced; a.redraw() })),
 	}
 	if a.advanced {
-		auth := p.Auth
-		if auth == "" {
-			auth = "None"
-		}
-		form = append(form, line("TLS", check(t("校验证书与服务器名称", "Verify certificate and server name"), p.TLS, func(v bool) { p.TLS = v; a.redraw() })), line(t("认证", "Authentication"), choice("Auth", auth, []string{"None", "Text", "SASL"}, func(v string) { p.Auth = v; p.Password = ""; a.redraw() })))
-		if auth != "None" {
-			password := field("Password", t("仅当前会话", "Session only"), &p.Password).ID("password")
-			password.Widget.Password = true
-			form = append(form, line(t("用户名", "Username"), field("Username", "", &p.User)), line(t("密码", "Password"), password))
-			if !p.TLS {
-				form = append(form, txt(t("未启用 TLS，凭据将通过明文连接发送。", "TLS is off. Credentials will travel over an unencrypted connection.")))
-			}
-			if auth == "SASL" {
-				form = append(form, txt(t("旧版 SASL 需要兼容的二进制认证服务器。", "Legacy SASL requires a compatible binary authentication server.")))
-			}
-		}
-
-		form = append(form, label(t("时间单位为秒。Health 设为 0 关闭探测，Threshold 单位为字节。", "Times in seconds. Health 0 disables probing. Threshold in bytes.")))
-		for _, names := range [][]string{{"Dial", "Read", "Write"}, {"Max conns", "Max idle", "Lifetime"}, {"Idle time", "Refresh", "Health"}, {"Failures", "Threshold", "Level"}, {"Seed"}} {
-			var cells []element
-			for _, name := range names {
-				cells = append(cells, col(label(name), f.NewInput(f.InputProps{Value: a.fields[name], OnChange: func(s string) { a.fields[name] = s }}).AccessibleName(name).Fluid()).Gap(3).Grow(1).Basis(f.Px(0)))
-			}
-			form = append(form, row(cells...))
-		}
+		form = append(form, a.advancedProfileFields()...)
 	}
 	commands := row(space(), btn(t("测试连接", "Test"), "activity", func() { a.connect(true) }), action(t("保存并连接", "Save & connect"), "arrow-right", func() { a.connect(false) }))
 	if a.session != nil {
@@ -269,6 +245,37 @@ func (a *state) profiles() element {
 		return pane
 	}
 	return f.FlexRow(picker, pane)
+}
+
+func (a *state) advancedProfileFields() []element {
+	t, p := a.tr, &a.profile
+	var form []element
+	auth := p.Auth
+	if auth == "" {
+		auth = "None"
+	}
+	form = append(form, line("TLS", check(t("校验证书与服务器名称", "Verify certificate and server name"), p.TLS, func(v bool) { p.TLS = v; a.redraw() })), line(t("认证", "Authentication"), choice("Auth", auth, []string{"None", "Text", "SASL"}, func(v string) { p.Auth = v; p.Password = ""; a.redraw() })))
+	if auth != "None" {
+		password := field("Password", t("仅当前会话", "Session only"), &p.Password).ID("password")
+		password.Widget.Password = true
+		form = append(form, line(t("用户名", "Username"), field("Username", "", &p.User)), line(t("密码", "Password"), password))
+		if !p.TLS {
+			form = append(form, txt(t("未启用 TLS，凭据将通过明文连接发送。", "TLS is off. Credentials will travel over an unencrypted connection.")))
+		}
+		if auth == "SASL" {
+			form = append(form, txt(t("旧版 SASL 需要兼容的二进制认证服务器。", "Legacy SASL requires a compatible binary authentication server.")))
+		}
+	}
+
+	form = append(form, label(t("时间单位为秒。Health 设为 0 关闭探测，Threshold 单位为字节。", "Times in seconds. Health 0 disables probing. Threshold in bytes.")))
+	for _, names := range [][]string{{"Dial", "Read", "Write"}, {"Max conns", "Max idle", "Lifetime"}, {"Idle time", "Refresh", "Health"}, {"Failures", "Threshold", "Level"}, {"Seed"}} {
+		var cells []element
+		for _, name := range names {
+			cells = append(cells, col(label(name), f.NewInput(f.InputProps{Value: a.fields[name], OnChange: func(s string) { a.fields[name] = s }}).AccessibleName(name).Fluid()).Gap(3).Grow(1).Basis(f.Px(0)))
+		}
+		form = append(form, row(cells...))
+	}
+	return form
 }
 
 func (a *state) general() element {

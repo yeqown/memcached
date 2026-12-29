@@ -130,18 +130,7 @@ func Run(appIcon []byte) error {
 		}
 		a.restoreFocus()
 		close(ready)
-		v.Layout = func(w, h int) error {
-			collapsed := (w < 1000) != (a.cfg.Width > 0 && a.cfg.Width < 1000)
-			a.cfg.Width, a.cfg.Height = w, h
-			if collapsed || (w < 1000 && !a.narrow) {
-				a.hideSide = w < 1000
-			}
-			if collapsed || (w < 1080) != a.narrow {
-				a.narrow = w < 1080
-				a.redraw()
-			}
-			return nil
-		}
+		v.Layout = a.layout
 	})}
 
 	shortcuts := map[string]func(application.Window){}
@@ -179,30 +168,45 @@ func Run(appIcon []byte) error {
 			}
 		}
 	})
-	go func() {
+	go a.sampleLoop(ctx, ready, win)
+	return app.Run()
+}
+
+func (a *state) layout(w, h int) error {
+	collapsed := (w < 1000) != (a.cfg.Width > 0 && a.cfg.Width < 1000)
+	a.cfg.Width, a.cfg.Height = w, h
+	if collapsed || (w < 1000 && !a.narrow) {
+		a.hideSide = w < 1000
+	}
+	if collapsed || (w < 1080) != a.narrow {
+		a.narrow = w < 1080
+		a.redraw()
+	}
+	return nil
+}
+
+func (a *state) sampleLoop(ctx context.Context, ready <-chan struct{}, win application.Window) {
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		return
+	}
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
 		select {
-		case <-ready:
 		case <-ctx.Done():
 			return
-		}
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if win.IsVisible() && !win.IsMinimised() {
-					a.ui.Post(func() {
-						if a.page == "nodes" && !a.paused && !a.busy && a.confirm == nil {
-							a.sample()
-						}
-					})
-				}
+		case <-ticker.C:
+			if win.IsVisible() && !win.IsMinimised() {
+				a.ui.Post(func() {
+					if a.page == "nodes" && !a.paused && !a.busy && a.confirm == nil {
+						a.sample()
+					}
+				})
 			}
 		}
-	}()
-	return app.Run()
+	}
 }
 
 func (a *state) shortcut(key string) {

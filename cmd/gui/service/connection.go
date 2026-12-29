@@ -24,7 +24,7 @@ type Session struct {
 	nodes   map[string]mc.Client
 }
 
-func (p Profile) options() ([]mc.ClientOption, error) {
+func (p Profile) transportOptions() ([]mc.ClientOption, error) {
 	var opts []mc.ClientOption
 	if p.Auth != "" && p.Auth != "None" {
 		if p.Auth != "Text" && p.Auth != "SASL" {
@@ -45,6 +45,14 @@ func (p Profile) options() ([]mc.ClientOption, error) {
 			return nil, errors.New("TLS and authentication require static stream endpoints")
 		}
 		opts = append(opts, mc.WithDialContext(p.dial))
+	}
+	return opts, nil
+}
+
+func (p Profile) options() ([]mc.ClientOption, error) {
+	opts, err := p.transportOptions()
+	if err != nil {
+		return nil, err
 	}
 	for _, v := range []int{p.Read, p.Dial, p.Write, p.Probe, p.Lifetime, p.Idle, p.Refresh, p.Failures, p.MaxConns, p.MaxIdle, p.Threshold} {
 		if v < 0 || v > 1<<31-1 {

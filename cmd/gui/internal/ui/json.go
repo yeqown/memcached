@@ -48,16 +48,8 @@ func jsonTree(raw []byte) ([]f.TreeNode, bool) {
 		nodes = append(nodes, node)
 		count := 0
 		for dec.More() {
-			key := "[" + strconv.Itoa(count) + "]"
-			if delim == '{' {
-				v, e := dec.Token()
-				k, ok := v.(string)
-				if e != nil || !ok {
-					return false
-				}
-				key = strconv.Quote(k)
-			}
-			if !read(id, key, depth+1) {
+			key, ok := jsonChildName(dec, delim, count)
+			if !ok || !read(id, key, depth+1) {
 				return false
 			}
 			count++
@@ -79,4 +71,16 @@ func jsonTree(raw []byte) ([]f.TreeNode, bool) {
 		return nil, false
 	}
 	return nodes, true
+}
+
+func jsonChildName(dec *json.Decoder, delim json.Delim, index int) (string, bool) {
+	if delim == '[' {
+		return "[" + strconv.Itoa(index) + "]", true
+	}
+	token, err := dec.Token()
+	key, ok := token.(string)
+	if err != nil || !ok {
+		return "", false
+	}
+	return strconv.Quote(key), true
 }

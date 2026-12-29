@@ -146,50 +146,60 @@ func (a *state) saveDraft() {
 		body += "    TTL " + q.TTL
 	}
 	a.ask(a.tr("确认执行", "Confirm operation"), body, "", func() {
-		type saveResult struct {
-			r      service.Result
-			latest *service.Result
-		}
 		task(a, func(ctx context.Context) saveResult {
-			r := s.Execute(ctx, q)
-			v := saveResult{r, nil}
-			conflict := q.Op == "cas" && (errors.Is(r.Err, mc.ErrExists) || errors.Is(r.Err, mc.ErrNotFound))
-			if r.Err == nil && q.Op != "delete" || conflict || q.Op == "add" && errors.Is(r.Err, mc.ErrNotStored) {
-				latest := s.Execute(ctx, service.Request{Op: "inspect", Key: q.Key, OriginalNode: q.OriginalNode})
-				v.latest = &latest
-			}
-			return v
-		}, func(v saveResult) {
-			r := v.r
-			if r.Err != nil {
-				a.fail(r.Err)
-				if v.latest != nil {
-					a.dirty.Store(true)
-					a.draft.conflict = true
-					a.draft.latest = v.latest
-					a.info(a.tr("保存冲突，草稿已保留", "Conflict. Draft preserved."))
-					a.failed = true
-				} else if service.Unconfirmed(r.Err) {
-					a.fail(fmt.Errorf("write outcome unknown: %w", r.Err))
-				}
-			} else {
-				a.dirty.Store(false)
-				a.draft = draft{}
-				a.results, a.batchQuery = nil, ""
-				a.result = v.latest
-				a.key = q.Key
-				a.page = "data"
-				a.mode = "Text"
-				a.offset = 0
-				a.search = ""
-				if v.latest != nil && v.latest.Item != nil && binary(v.latest.Item.Value) {
-					a.mode = "Hex"
-				}
-				a.info(q.Op + "   OK   " + r.Message)
-			}
-		}, nil)
+			return writeDraft(ctx, s, q)
+		}, func(v saveResult) { a.finishSave(q, v) }, nil)
 	})
 }
+
+type saveResult struct {
+	r      service.Result
+	latest *service.Result
+}
+
+func writeDraft(ctx context.Context, s *service.Session, q service.Request) saveResult {
+	r := s.Execute(ctx, q)
+	v := saveResult{r, nil}
+	conflict := q.Op == "cas" && (errors.Is(r.Err, mc.ErrExists) || errors.Is(r.Err, mc.ErrNotFound))
+	if r.Err == nil && q.Op != "delete" || conflict || q.Op == "add" && errors.Is(r.Err, mc.ErrNotStored) {
+		latest := s.Execute(ctx, service.Request{Op: "inspect", Key: q.Key, OriginalNode: q.OriginalNode})
+		v.latest = &latest
+	}
+	return v
+}
+
+func (a *state) finishSave(q service.Request, v saveResult) {
+	r := v.r
+	if r.Err != nil {
+		switch {
+		case v.latest != nil:
+			a.dirty.Store(true)
+			a.draft.conflict = true
+			a.draft.latest = v.latest
+			a.info(a.tr("保存冲突，草稿已保留", "Conflict. Draft preserved."))
+			a.failed = true
+		case service.Unconfirmed(r.Err):
+			a.fail(fmt.Errorf("write outcome unknown: %w", r.Err))
+		default:
+			a.fail(r.Err)
+		}
+		return
+	}
+	a.dirty.Store(false)
+	a.draft = draft{}
+	a.results, a.batchQuery = nil, ""
+	a.result = v.latest
+	a.key = q.Key
+	a.page = "data"
+	a.mode = "Text"
+	a.offset = 0
+	a.search = ""
+	if v.latest != nil && v.latest.Item != nil && binary(v.latest.Item.Value) {
+		a.mode = "Hex"
+	}
+	a.info(q.Op + "   OK   " + r.Message)
+}
+
 func (a *state) editor() element {
 	t := a.tr
 	d := &a.draft
