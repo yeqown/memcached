@@ -185,6 +185,7 @@ With a meter provider configured, discovery also records `memcached.discovery.re
 - Unix socket: `unix:///path/to/memcached.sock`.
 - UDP: `udp://localhost:11211` with `WithUDPEnabled()`. The server must also enable UDP; this legacy transport is disabled in many deployments. `WithUDPEnabled` applies to every configured connection, so avoid mixing UDP and TCP addresses in one client.
 - `WithNoReply()` skips acknowledgments for supported write commands; use it only when the application can tolerate missing server-side errors. `Incr` and `Decr` return zero in this mode.
+- `WithDialContext(dial)` customizes connections for commands and health probes. A `tls.Dialer` can supply `dial` through its `DialContext` method. Discovery resolvers use separate connections.
 - `WithSASL(username, password)` remains for legacy binary-protocol authentication and is deprecated because the binary protocol is deprecated.
 
 The repository also contains an [interactive CLI](../cmd/memcached-cli/README.md) and a [Wails desktop GUI](../cmd/gui/README.md).

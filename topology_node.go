@@ -62,19 +62,14 @@ func (b *borrowedConn) discard() {
 
 type createConnFunc func(ctx context.Context) (memcachedConn, error)
 
-func createConnFactory(
-	addr *resolver.Addr,
-	dialTimeout time.Duration,
-	enableSASL bool,
-	plainUsername, plainPassword string,
-) createConnFunc {
+func createConnFactory(addr *resolver.Addr, opts *clientOptions) createConnFunc {
 	return func(ctx context.Context) (memcachedConn, error) {
-		cn, err := newConnContext(ctx, addr, dialTimeout)
+		cn, err := dialConn(ctx, addr, opts.dialTimeout, opts.dial)
 		if err != nil {
 			return nil, fmt.Errorf("newConnContext failed: %w", err)
 		}
 
-		if enableSASL {
+		if opts.enableSASL {
 			interrupted := make(chan struct{})
 			stop := context.AfterFunc(ctx, func() {
 				// Deadlines can interrupt auth safely; buffered conn.Close must
@@ -82,7 +77,7 @@ func createConnFactory(
 				_ = cn.raw.SetDeadline(time.Now())
 				close(interrupted)
 			})
-			err = authSASL(cn, plainUsername, plainPassword)
+			err = authSASL(cn, opts.plainUsername, opts.plainPassword)
 			if !stop() {
 				<-interrupted
 			}
