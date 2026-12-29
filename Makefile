@@ -78,8 +78,8 @@ _lint: _tools
 	$(GOLANGCI_LINT) run $(GO_PACKAGES)
 
 _cognit: _tools
-	# Ignore tests and vendored JS (Wails frontend) so repo-root package walks stay first-party.
-	$(GOCOGNIT) -over $(GOCOGNIT_OVER) -ignore '_test\.go$$|node_modules' $$(go list -f '{{.Dir}}' $(GO_PACKAGES))
+	# Check the root module without test helpers.
+	$(GOCOGNIT) -over $(GOCOGNIT_OVER) -ignore '_test\.go$$' $$(go list -f '{{.Dir}}' $(GO_PACKAGES))
 
 _nilaway: _tools
 	$(NILAWAY) $(NILAWAY_FLAGS) ./...
@@ -133,18 +133,25 @@ install:
 	@go install ./cmd/memcached-cli
 
 # GUI targets
+WAILS3 ?= $(or $(shell command -v wails3 2>/dev/null),go run github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0)
 gui-dev:
-	@echo "Starting GUI dev server"
-	@cd cmd/gui && wails dev
+	@echo "Starting the native GUI"
+	@cd cmd/gui && $(WAILS3) dev
 
 gui-build:
 	@echo "Building GUI application"
-	@cd cmd/gui && wails build
+	@cd cmd/gui && $(WAILS3) build
 
+# go test bypasses Wails. Match darwin.minimum_version in cmd/gui/wails.yaml.
 gui-test:
-	@echo "Running GUI backend tests"
-	@cd cmd/gui && go test -v -race ./service/...
+	@echo "Running GUI tests"
+	@if [[ "$$(go env GOOS)" == darwin ]]; then \
+		min_flag=-mmacosx-version-min=12.0; \
+		export CGO_CFLAGS="$$(go env CGO_CFLAGS) $$min_flag"; \
+		export CGO_LDFLAGS="$$(go env CGO_LDFLAGS) $$min_flag"; \
+	fi; \
+	cd cmd/gui && go test -v -race ./...
 
 gui-clean:
 	@echo "Cleaning GUI build artifacts"
-	@cd cmd/gui && rm -rf build/bin frontend/dist
+	@cd cmd/gui && rm -rf bin .wails

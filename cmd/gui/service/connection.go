@@ -2,229 +2,279 @@ package service
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
-	memcached "github.com/yeqown/memcached"
+	mc "github.com/yeqown/memcached"
+	"github.com/yeqown/memcached/codec"
+	"github.com/yeqown/memcached/picker"
+	"github.com/yeqown/memcached/resolver"
 )
 
-// ConnectionService manages memcached contexts and connections.
-type ConnectionService struct {
-	mu        sync.Mutex
-	client    memcached.Client
-	configDir string
-	connected bool
-	activeCtx *Context
+type Session struct {
+	Profile Profile
+	cluster mc.Client
+	pick    picker.Picker
+	mu      sync.Mutex
+	closed  bool
+	nodes   map[string]mc.Client
 }
 
-// NewConnectionService creates a new ConnectionService.
-func NewConnectionService() (*ConnectionService, error) {
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get config dir: %w", err)
-	}
-	configDir = filepath.Join(configDir, "memcached-gui")
-
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
-		return nil, fmt.Errorf("failed to create config dir: %w", err)
-	}
-
-	return &ConnectionService{
-		configDir: configDir,
-	}, nil
-}
-
-func (s *ConnectionService) configPath() string {
-	return filepath.Join(s.configDir, "contexts.json")
-}
-
-// LoadContexts loads saved contexts from the config file.
-func (s *ConnectionService) LoadContexts() ([]Context, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	path := s.configPath()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return []Context{}, nil
+func (p Profile) options() ([]mc.ClientOption, error) {
+	var opts []mc.ClientOption
+	if p.Auth != "" && p.Auth != "None" {
+		if p.Auth != "Text" && p.Auth != "SASL" {
+			return nil, errors.New("unknown authentication method")
 		}
-		return nil, fmt.Errorf("failed to read config: %w", err)
+		if p.User == "" || p.Password == "" || strings.ContainsAny(p.User+p.Password, "\r\n\x00") {
+			return nil, errors.New("username and password required")
+		}
+		if p.Auth == "Text" && strings.ContainsAny(p.User+p.Password, " \t") {
+			return nil, errors.New("text authentication cannot contain spaces")
+		}
+		if p.Auth == "SASL" {
+			opts = append(opts, mc.WithSASL(p.User, p.Password))
+		}
 	}
-
-	var contexts []Context
-	if err := json.Unmarshal(data, &contexts); err != nil {
-		return nil, fmt.Errorf("failed to parse config: %w", err)
+	if p.TLS || p.Auth == "Text" || p.Auth == "SASL" {
+		if p.UDP || p.Discovery {
+			return nil, errors.New("TLS and authentication require static stream endpoints")
+		}
+		opts = append(opts, mc.WithDialContext(p.dial))
 	}
-	return contexts, nil
+	for _, v := range []int{p.Read, p.Dial, p.Write, p.Probe, p.Lifetime, p.Idle, p.Refresh, p.Failures, p.MaxConns, p.MaxIdle, p.Threshold} {
+		if v < 0 || v > 1<<31-1 {
+			return nil, errors.New("invalid connection limit or timeout")
+		}
+	}
+	if p.MaxConns > 0 && p.MaxIdle > p.MaxConns {
+		return nil, errors.New("max idle exceeds pool limit")
+	}
+	for _, v := range []struct {
+		seconds int
+		opt     func(time.Duration) mc.ClientOption
+	}{
+		{p.Read, mc.WithReadTimeout}, {p.Dial, mc.WithDialTimeout}, {p.Write, mc.WithWriteTimeout}, {p.Dial, mc.WithResolveTimeout},
+		{p.Lifetime, mc.WithMaxLifetime}, {p.Idle, mc.WithMaxIdleTimeout},
+	} {
+		if v.seconds > 0 {
+			opts = append(opts, v.opt(time.Duration(v.seconds)*time.Second))
+		}
+	}
+	if p.MaxConns > 0 {
+		opts = append(opts, mc.WithMaxConns(p.MaxConns))
+	}
+	if p.MaxIdle > 0 {
+		opts = append(opts, mc.WithMaxIdleConns(p.MaxIdle))
+	}
+	if p.UDP {
+		opts = append(opts, mc.WithUDPEnabled())
+	}
+	if p.Compression != "" && p.Compression != "none" {
+		algo, ok := map[string]codec.Compression{"Zstd": codec.CompressionAlgorithmZstd, "Deflate": codec.CompressionAlgorithmDeflate, "Snappy": codec.CompressionAlgorithmSnappy, "LZ4": codec.CompressionAlgorithmLZ4}[p.Compression]
+		if !ok {
+			return nil, errors.New("unknown codec")
+		}
+		c, err := codec.NewCompressCodec(algo, p.Threshold, p.Level)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, mc.WithCodec(c))
+	}
+	return opts, nil
 }
 
-// SaveContext saves or updates a context.
-func (s *ConnectionService) SaveContext(ctx Context) (Context, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if ctx.ID == "" {
-		ctx.ID = uuid.New().String()
+func Open(ctx context.Context, p Profile) (*Session, error) {
+	if strings.TrimSpace(p.Name) == "" || strings.TrimSpace(p.Target) == "" {
+		return nil, errors.New("connection name and address required")
 	}
-
-	contexts, err := s.loadContextsLocked()
+	for _, t := range strings.Split(p.Target, ",") {
+		network, _, _ := strings.Cut(strings.TrimSpace(t), "://")
+		if (network == "udp" || network == "udp4" || network == "udp6") != p.UDP {
+			return nil, errors.New("UDP requires a separate udp:// profile")
+		}
+	}
+	if p.UDP && p.Discovery {
+		return nil, errors.New("discovery requires TCP")
+	}
+	opts, err := p.options()
 	if err != nil {
-		return ctx, err
+		return nil, err
 	}
-
-	// Update existing or append new
-	found := false
-	for i, c := range contexts {
-		if c.ID == ctx.ID {
-			contexts[i] = ctx
-			found = true
+	var pick picker.Picker
+	switch p.Hash {
+	case "Rendezvous":
+		pick = picker.NewRendezvousHashPicker(p.Seed)
+	case "Murmur3":
+		pick = picker.NewMurmur3HashPicker(p.Seed)
+	case "CRC32", "":
+		pick = picker.NewCRC32HashPicker()
+	default:
+		return nil, errors.New("unknown routing policy")
+	}
+	opts = append(opts, mc.WithPicker(pick))
+	if p.Discovery {
+		opts = append(opts, mc.WithResolver(resolver.NewAutoDiscovery(time.Duration(p.Refresh)*time.Second)))
+	}
+	if p.Probe > 0 {
+		opts = append(opts, mc.WithHealthProbe(time.Duration(p.Probe)*time.Second, max(1, p.Failures)))
+	}
+	c, err := mc.NewWithContext(ctx, p.Target, opts...)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{Profile: p, cluster: c, pick: pick, nodes: make(map[string]mc.Client)}
+	// One reachable member is enough to inspect a degraded deployment.
+	for _, node := range s.Members() {
+		var client mc.Client
+		if client, err = s.node(ctx, node.Address); err == nil {
+			if _, err = client.Version(ctx); err == nil {
+				return s, nil
+			}
+		}
+		if ctx.Err() != nil {
 			break
 		}
 	}
-	if !found {
-		contexts = append(contexts, ctx)
+	s.Close()
+	if err == nil {
+		err = mc.ErrNoEligibleNodes
 	}
-
-	return ctx, s.saveContextsLocked(contexts)
+	return nil, err
 }
 
-// DeleteContext removes a context by ID.
-func (s *ConnectionService) DeleteContext(id string) error {
+func (s *Session) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	contexts, err := s.loadContextsLocked()
-	if err != nil {
-		return err
+	if s.closed {
+		return
 	}
+	s.closed = true
+	for _, c := range s.nodes {
+		_ = c.Close()
+	}
+	_ = s.cluster.Close()
+}
 
-	filtered := make([]Context, 0, len(contexts))
-	for _, c := range contexts {
-		if c.ID != id {
-			filtered = append(filtered, c)
+type Member struct {
+	Address  string
+	Excluded bool
+}
+
+func address(a resolver.Addr) string { return a.Network + "://" + a.Address }
+func (s *Session) Members() []Member {
+	status := s.cluster.(mc.ClusterStatus)
+	var members []Member
+	for _, a := range status.LiveServers() {
+		members = append(members, Member{address(a), false})
+	}
+	for _, a := range status.DeadServers() {
+		m := Member{address(a), true}
+		if !slices.Contains(members, Member{m.Address, false}) {
+			members = append(members, m)
 		}
 	}
-
-	return s.saveContextsLocked(filtered)
+	return members
 }
 
-// Connect establishes a connection to the memcached servers in the given context.
-func (s *ConnectionService) Connect(ctxID string) error {
+func (s *Session) Route(key string) (string, error) {
+	live := s.cluster.(mc.ClusterStatus).LiveServers()
+	if len(live) == 0 {
+		return "", mc.ErrNoEligibleNodes
+	}
+	addrs := make([]*resolver.Addr, 0, len(live))
+	for i := range live {
+		addrs = append(addrs, &live[i])
+	}
+	a, err := s.pick.Pick(addrs, []byte("get"), []byte(key))
+	if err != nil {
+		return "", err
+	}
+	return address(*a), nil
+}
+
+// One client per selected endpoint keeps reads, statistics and CAS pinned
+// to the same address. Discovery and health are owned by the cluster.
+func (s *Session) node(ctx context.Context, target string) (mc.Client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	// Disconnect existing connection
-	if s.client != nil {
-		s.client.Close()
-		s.client = nil
-		s.connected = false
+	if s.closed {
+		return nil, mc.ErrClientClosed
 	}
-
-	contexts, err := s.loadContextsLocked()
-	if err != nil {
-		return err
+	members := s.Members()
+	present := func(addr string) bool {
+		return slices.ContainsFunc(members, func(m Member) bool { return m.Address == addr })
 	}
-
-	var target *Context
-	for i := range contexts {
-		if contexts[i].ID == ctxID {
-			target = &contexts[i]
-			break
+	for addr, c := range s.nodes {
+		if !present(addr) {
+			delete(s.nodes, addr)
+			_ = c.Close()
 		}
 	}
-	if target == nil {
-		return fmt.Errorf("context not found: %s", ctxID)
+	if !present(target) {
+		return nil, fmt.Errorf("node left cluster: %s", target)
 	}
-
-	if len(target.Servers) == 0 {
-		return fmt.Errorf("no servers configured in context")
+	if c := s.nodes[target]; c != nil {
+		return c, nil
 	}
-
-	// Build comma-separated address string for cluster support
-	addr := target.Servers[0].Address()
-	for i := 1; i < len(target.Servers); i++ {
-		addr += "," + target.Servers[i].Address()
-	}
-
-	client, err := memcached.New(addr)
+	opts, err := s.Profile.options()
 	if err != nil {
-		return fmt.Errorf("failed to create client: %w", err)
-	}
-
-	// Verify connection by requesting server version
-	verifyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if _, err := client.Version(verifyCtx); err != nil {
-		client.Close()
-		return fmt.Errorf("failed to connect to %s: %w", addr, err)
-	}
-
-	s.client = client
-	s.connected = true
-	s.activeCtx = target
-	return nil
-}
-
-// Disconnect closes the current memcached connection.
-func (s *ConnectionService) Disconnect() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.client != nil {
-		s.client.Close()
-		s.client = nil
-	}
-	s.connected = false
-	s.activeCtx = nil
-	return nil
-}
-
-// IsConnected returns whether there's an active connection.
-func (s *ConnectionService) IsConnected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.connected
-}
-
-// GetClient returns the current memcached client (for operations service).
-func (s *ConnectionService) GetClient() (memcached.Client, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.client == nil {
-		return nil, fmt.Errorf("not connected to any memcached server")
-	}
-	return s.client, nil
-}
-
-func (s *ConnectionService) loadContextsLocked() ([]Context, error) {
-	path := s.configPath()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return []Context{}, nil
-		}
 		return nil, err
 	}
-	var contexts []Context
-	if err := json.Unmarshal(data, &contexts); err != nil {
+	c, err := mc.NewWithContext(ctx, target, opts...)
+	if err != nil {
 		return nil, err
 	}
-	return contexts, nil
+	s.nodes[target] = c
+	return c, nil
 }
 
-func (s *ConnectionService) saveContextsLocked(contexts []Context) error {
-	data, err := json.MarshalIndent(contexts, "", "  ")
-	if err != nil {
-		return err
+type Sample struct {
+	Member
+	At       time.Time
+	Duration time.Duration
+	Stats    *mc.Statistic
+	Err      error
+}
+
+func (s *Session) Sample(ctx context.Context) []Sample {
+	members := s.Members()
+	out := make([]Sample, len(members))
+	parallel(ctx, len(out), func(i int) {
+		m := members[i]
+		start := time.Now()
+		c, err := s.node(ctx, m.Address)
+		var st *mc.Statistic
+		if err == nil {
+			st, err = c.Stats(ctx)
+		}
+		out[i] = Sample{m, time.Now(), time.Since(start), st, err}
+	})
+	return out
+}
+
+func parallel(ctx context.Context, n int, run func(int)) {
+	var wg sync.WaitGroup
+	jobs := make(chan int)
+	for range min(8, n) {
+		wg.Go(func() {
+			for i := range jobs {
+				run(i)
+			}
+		})
 	}
-	return os.WriteFile(s.configPath(), data, 0o644)
+loop:
+	for i := range n {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break loop
+		}
+	}
+	close(jobs)
+	wg.Wait()
 }

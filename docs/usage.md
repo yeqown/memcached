@@ -188,4 +188,4 @@ With a meter provider configured, discovery also records `memcached.discovery.re
 - `WithDialContext(dial)` customizes connections for commands and health probes. A `tls.Dialer` can supply `dial` through its `DialContext` method. Discovery resolvers use separate connections.
 - `WithSASL(username, password)` remains for legacy binary-protocol authentication and is deprecated because the binary protocol is deprecated.
 
-The repository also contains an [interactive CLI](../cmd/memcached-cli/README.md) and a [Wails desktop GUI](../cmd/gui/README.md).
+The repository also contains an [interactive CLI](../cmd/memcached-cli/README.md) and a [native desktop GUI](../cmd/gui/README.md).
