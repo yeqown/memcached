@@ -1415,6 +1415,22 @@ func TestMemcachedIntegration(t *testing.T) {
 		return k
 	}
 
+	t.Run("binary value framing and meta fence", func(t *testing.T) {
+		ctx := t.Context()
+		k := key(t, "binary")
+		data := []byte("\x00\xff\n\r\nEND\r\nSERVER_ERROR\r\n")
+		require.NoError(t, c.Set(ctx, k, data, 0, time.Minute))
+		for range 2 {
+			got, err := c.MetaGet(ctx, []byte(k), MetaGetFlagReturnValue())
+			require.NoError(t, err)
+			require.Equal(t, data, got.Value)
+			require.NoError(t, c.MetaNoOp(ctx))
+			item, err := c.Get(ctx, k)
+			require.NoError(t, err)
+			require.Equal(t, data, item.Value)
+		}
+	})
+
 	t.Run("classic", func(t *testing.T) {
 		ctx := t.Context()
 		first, second := key(t, "classic-first"), key(t, "classic-second")

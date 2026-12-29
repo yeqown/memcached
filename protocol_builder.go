@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"sync"
@@ -335,6 +336,10 @@ const (
 	// the client should read lines from response until the specific end line.
 	// The delimiter is '\n'.
 	endIndicatorSpecificEndLine
+	// endIndicatorClassicValues reads zero or more VALUE blocks followed by END.
+	endIndicatorClassicValues
+	// endIndicatorMetaValue reads a single VA block without an END line.
+	endIndicatorMetaValue
 )
 
 // response represents a structural response from memcached server.
@@ -342,18 +347,14 @@ type response struct {
 	// endIndicator indicates the parser how to read the whole bytes from the
 	// connection receiving buffer.
 	endIndicator responseEndIndicator
-	// limitedLines is the number of lines to read from the connection.
-	// If limitedLines equals 0, it means the response is not ready to be read
-	// from the connection. 1 means the response is
-	// ready to be read from the connection.
+	// limitedLines is the line count for endIndicatorLimitedLines.
 	limitedLines uint8
 	// specEndLine is the specific end line of the response, it helps to read
 	// from the connection.
 	specEndLine []byte
 
-	// rawLines is the raw bytes of the response, it has been divided by '\n'.
-	// .e.g. "VALUE key 0 5\r\nvalue\r\nEND\r\n" will be divided into
-	// ["VALUE key 0 5\r\n", "value\r\n", "END\r\n"].
+	// rawLines keeps each protocol line or complete value block, including
+	// its trailing CRLF, as one entry.
 	rawLines [][]byte
 
 	// This field is used to indicate whether the request is UDP enabled.
@@ -367,11 +368,16 @@ func buildNoReplyResponse() *response {
 	return resp
 }
 
-func buildLimitedLineResponse(lines uint8) *response {
+func newResponse(indicator responseEndIndicator, capacity int) *response {
 	resp := responsePool.Get().(*response)
-	resp.endIndicator = endIndicatorLimitedLines
+	resp.endIndicator = indicator
+	resp.rawLines = make([][]byte, 0, capacity)
+	return resp
+}
+
+func buildLimitedLineResponse(lines uint8) *response {
+	resp := newResponse(endIndicatorLimitedLines, int(lines))
 	resp.limitedLines = lines
-	resp.rawLines = make([][]byte, 0, lines)
 	return resp
 }
 
@@ -380,11 +386,19 @@ func buildSpecEndLineResponse(endLine []byte, predictLines int) *response {
 		predictLines = 8
 	}
 
-	resp := responsePool.Get().(*response)
-	resp.endIndicator = endIndicatorSpecificEndLine
+	resp := newResponse(endIndicatorSpecificEndLine, predictLines)
 	resp.specEndLine = endLine
-	resp.rawLines = make([][]byte, 0, predictLines)
 	return resp
+}
+
+func buildClassicValuesResponse(keyCount int) *response {
+	resp := newResponse(endIndicatorClassicValues, keyCount*2+1)
+	resp.specEndLine = _EndCRLFBytes
+	return resp
+}
+
+func buildMetaValueResponse() *response {
+	return newResponse(endIndicatorMetaValue, 2)
 }
 
 func (resp *response) release() {
@@ -405,14 +419,13 @@ func (resp *response) recv(ctx context.Context, rr memcachedConn, readTimeout ti
 	case endIndicatorNoReply:
 		return nil
 	case endIndicatorLimitedLines:
-		// FIXME(@yeqown): read limited line would block waiting for the response
-		//  But there's no more lines to read, since error encountered.
-		// 	.e.g: "EN kfoo\r\n" means the key "foo" does not exist, but the client
-		//  maybe want 2 lines, but only 1 line to read.
-		return resp.read1(rr)
+		return resp.readLimitedLines(rr)
 	case endIndicatorSpecificEndLine:
-		return resp.read2(rr)
-	default:
+		return resp.readUntilEnd(rr)
+	case endIndicatorClassicValues:
+		return resp.readClassicValues(rr)
+	case endIndicatorMetaValue:
+		return resp.readMetaValue(rr)
 	}
 
 	return ErrUnknownIndicator
@@ -464,61 +477,107 @@ func parseUDPHeader(line []byte) []byte {
 	return line[8:]
 }
 
-// read1 reads the response from the connection with limited lines.
-func (resp *response) read1(rr memcachedConn) error {
-	read := 0
-	for read < int(resp.limitedLines) {
-		line, err := rr.readLine('\n')
-		if err != nil {
-			return fmt.Errorf("dispatchRequest read: %w", err)
-		}
-
-		if read == 0 {
-			if resp.udpEnabled {
-				line = parseUDPHeader(line)
-			}
-
-			if err = forecastCommonFaultLine(line); err != nil {
-				return err
-			}
-		}
-
-		resp.rawLines = append(resp.rawLines, line)
-		read++
+// A value is length framed. Embedded line breaks, END and error strings
+// belong to the payload. Grow only as bytes arrive from the server.
+func (resp *response) readBlock(rr memcachedConn, header []byte, index int) error {
+	fields := bytes.Fields(header)
+	if len(fields) <= index {
+		return fmt.Errorf("missing value length: %w", ErrMalformedResponse)
 	}
-
+	n, err := parseUintFromBytesWidth(fields[index], 32)
+	if err != nil {
+		return fmt.Errorf("invalid value length: %w", ErrMalformedResponse)
+	}
+	// Bound the initial allocation even when the length is untrusted.
+	size := int64(n) + 2
+	block := make([]byte, min(size, 64<<10))
+	if _, err := io.ReadFull(rr, block); err != nil {
+		return fmt.Errorf("read value: %w", err)
+	}
+	if remaining := size - int64(len(block)); remaining > 0 {
+		buf := bytes.NewBuffer(block)
+		if _, err := io.CopyN(buf, rr, remaining); err != nil {
+			return fmt.Errorf("read value: %w", err)
+		}
+		block = buf.Bytes()
+	}
+	if !bytes.HasSuffix(block, _CRLFBytes) {
+		return fmt.Errorf("invalid value block: %w", ErrMalformedResponse)
+	}
+	resp.rawLines = append(resp.rawLines, block)
 	return nil
 }
 
-// read2 reads the response from the connection with specific end line.
-func (resp *response) read2(rr memcachedConn) error {
-	read := 0
-	for {
-		// FIXME(@yeqown): read line would cost too much capacity.
+// readHeader records one control line. Only the first line has a UDP header.
+func (resp *response) readHeader(rr memcachedConn) ([]byte, error) {
+	line, err := rr.readLine('\n')
+	if err != nil {
+		return nil, fmt.Errorf("dispatchRequest read: %w", err)
+	}
+	if resp.udpEnabled && len(resp.rawLines) == 0 {
+		line = parseUDPHeader(line)
+	}
+
+	// Check the terminator first because END also matches the Meta EN prefix.
+	if !bytes.Equal(line, resp.specEndLine) {
+		if err := forecastCommonFaultLine(line); err != nil {
+			return nil, err
+		}
+	}
+	resp.rawLines = append(resp.rawLines, line)
+	return line, nil
+}
+
+func (resp *response) readLimitedLines(rr memcachedConn) error {
+	if resp.limitedLines == 0 {
+		return nil
+	}
+	if _, err := resp.readHeader(rr); err != nil {
+		return err
+	}
+	for len(resp.rawLines) < int(resp.limitedLines) {
 		line, err := rr.readLine('\n')
 		if err != nil {
 			return fmt.Errorf("dispatchRequest read: %w", err)
 		}
+		resp.rawLines = append(resp.rawLines, line)
+	}
+	return nil
+}
 
-		if read == 0 && resp.udpEnabled {
-			line = parseUDPHeader(line)
-		}
-
-		// FIXED(@yeqown): The end line also should be added to the rawLines.
-		if bytes.Equal(line, resp.specEndLine) {
-			resp.rawLines = append(resp.rawLines, line)
-			break
-		}
-
-		if err = forecastCommonFaultLine(line); err != nil {
+func (resp *response) readUntilEnd(rr memcachedConn) error {
+	for {
+		line, err := resp.readHeader(rr)
+		if err != nil || bytes.Equal(line, resp.specEndLine) {
 			return err
 		}
-
-		resp.rawLines = append(resp.rawLines, line)
-		read++
 	}
+}
 
-	return nil
+func (resp *response) readClassicValues(rr memcachedConn) error {
+	for {
+		header, err := resp.readHeader(rr)
+		if err != nil || bytes.Equal(header, resp.specEndLine) {
+			return err
+		}
+		if !bytes.HasPrefix(header, []byte("VALUE ")) {
+			return fmt.Errorf("expected VALUE or END: %w", ErrMalformedResponse)
+		}
+		if err := resp.readBlock(rr, header, 3); err != nil {
+			return err
+		}
+	}
+}
+
+func (resp *response) readMetaValue(rr memcachedConn) error {
+	header, err := resp.readHeader(rr)
+	if err != nil {
+		return err
+	}
+	if !bytes.HasPrefix(header, []byte("VA ")) {
+		return fmt.Errorf("expected VA: %w", ErrMalformedResponse)
+	}
+	return resp.readBlock(rr, header, 1)
 }
 
 // expect checks the response from the server is expected or not.

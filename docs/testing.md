@@ -103,11 +103,7 @@ program with `-mod=readonly` in that mode. The deprecated `SASL` example needs a
 separately configured SASL server; building it does not verify authentication
 or live compatibility. See [its setup instructions](../example/SASL/README.md).
 
-## Known compatibility gaps
+## Protocol compatibility
 
-The compatibility suite currently uses values without embedded CRLF. During
-this refactor, a daemon check exposed an existing meta response framing issue:
-such values are truncated and leave unread bytes on pooled connections.
-`MetaNoOp` also currently sends `noop` instead of `mn`. These production fixes
-are separate from the test cleanup; the suite does not assert those behaviors
-as valid protocol compatibility.
+The integration suite checks classic and Meta value framing with embedded
+CRLF, NUL, and non-UTF-8 bytes, and verifies the Meta `mn` response.

@@ -153,7 +153,7 @@ func Test_buildRetrievalCommands(t *testing.T) {
 			assert.Equal(t, tt.wantRaw, string(req.raw))
 			assert.Equal(t, tt.command, string(req.cmd))
 			assert.Equal(t, []byte("key1"), req.key)
-			assert.Equal(t, endIndicatorSpecificEndLine, resp.endIndicator)
+			assert.Equal(t, endIndicatorClassicValues, resp.endIndicator)
 			assert.Equal(t, []byte("END\r\n"), resp.specEndLine)
 			assert.Empty(t, resp.rawLines)
 		})

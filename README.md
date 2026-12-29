@@ -13,7 +13,7 @@ Both clients support basic text commands, CAS, multi-server routing, connection 
 | Capability | bradfitz/gomemcache | This package |
 | --- | --- | --- |
 | Per-operation context and deadlines | `Get(key)` / `Set(item)` have no call context | `Get(ctx, key)` / `Set(ctx, ...)`; context deadlines and separate dial, read, and write timeouts |
-| Meta text protocol | No meta command API | `MetaGet`, `MetaSet`, `MetaDelete`, `MetaArithmetic`, `MetaDebug`, `MetaNoOp`; CAS and TTL options, but not all recache response markers are exposed |
+| Meta text protocol | No meta command API | `MetaGet`, `MetaSet`, `MetaDelete`, `MetaArithmetic`, `MetaDebug`, `MetaNoOp`; CAS and TTL options, plus W, X and Z response markers |
 | Connection limits | Reuses connections per address; configurable `MaxIdleConns` | Pools per node with `MaxConns`, lifetime, and idle timeout; concurrent dials reserve capacity before connecting |
 | Value compression | No built-in codec | Pluggable `Codec`; MC-COMPRESS-compatible Deflate, LZ4, Snappy, and Zstd |
 | OpenTelemetry | No built-in instrumentation | Opt-in tracing, operation metrics, and discovery/topology metrics |

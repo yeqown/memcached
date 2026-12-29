@@ -342,7 +342,7 @@ func buildMetaGetCommand(key []byte, flags *metaGetFlags) (*request, *response) 
 	if flags.q {
 		resp = buildNoReplyResponse()
 	} else if flags.v {
-		resp = buildLimitedLineResponse(2)
+		resp = buildMetaValueResponse()
 	} else {
 		resp = buildLimitedLineResponse(1)
 	}
@@ -399,6 +399,9 @@ func parseMetaItem(lines [][]byte, item *MetaItem, noReply bool, codec Codec) er
 	}
 
 	// VA handling — length token historically used a 32-bit parse width.
+	if len(parts) < 2 {
+		return ErrMalformedResponse
+	}
 	if size, err := parseUintFromBytesWidth(parts[dataLenIndex], 32); err == nil {
 		item.Size = size
 	}
@@ -427,6 +430,12 @@ func parseFlags(parts [][]byte, startPos int, item *MetaItem) {
 		}
 		tok := parts[i][1:]
 		switch parts[i][0] {
+		case 'W':
+			item.Won = true
+		case 'X':
+			item.Stale = true
+		case 'Z':
+			item.AlreadyWon = true
 		case 'c':
 			item.CAS, _ = parseUintFromBytes(tok)
 		case 'f':
@@ -684,7 +693,7 @@ func buildMetaArithmeticCommand(key []byte, delta uint64, flags *metaArithmeticF
 	if flags.q {
 		resp = buildNoReplyResponse()
 	} else if flags.v {
-		resp = buildLimitedLineResponse(2)
+		resp = buildMetaValueResponse()
 	} else {
 		resp = buildLimitedLineResponse(1)
 	}
@@ -781,7 +790,7 @@ func parseMetaItemDebug(lines [][]byte, item *MetaItemDebug) error {
 }
 
 func buildMetaNoOpCommand() (*request, *response) {
-	req := buildRequest([]byte("mn"), nil, []byte("noop\r\n"))
+	req := buildRequest([]byte("mn"), nil, []byte("mn\r\n"))
 	resp := buildLimitedLineResponse(1)
 	return req, resp
 }

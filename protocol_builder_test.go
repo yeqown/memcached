@@ -3,6 +3,7 @@ package memcached
 import (
 	"context"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,63 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestValueFraming(t *testing.T) {
+	for _, data := range []string{"", "ENGLISH", "\n\x00\xff\r\n", "END\r\nERROR\r\n", strings.Repeat("a\n", 40000)} {
+		n := strconv.Itoa(len(data))
+		for _, tt := range []struct {
+			resp   *response
+			header string
+			end    string
+		}{
+			{buildMetaValueResponse(), "VA " + n + "\r\n", ""},
+			{buildClassicValuesResponse(1), "VALUE key 0 " + n + "\r\n", "END\r\n"},
+		} {
+			rr := newTestConn([]byte(tt.header + data + "\r\n" + tt.end + "STORED\r\n"))
+			require.NoError(t, tt.resp.recv(t.Context(), rr, 0))
+			want := [][]byte{[]byte(tt.header), []byte(data + "\r\n")}
+			if tt.end != "" {
+				want = append(want, []byte(tt.end))
+			}
+			require.Equal(t, want, tt.resp.rawLines)
+			next, err := rr.readLine('\n')
+			require.NoError(t, err)
+			require.Equal(t, "STORED\r\n", string(next))
+			tt.resp.release()
+		}
+	}
+}
+
+func TestMalformedValueFraming(t *testing.T) {
+	for _, tt := range []struct {
+		resp *response
+		wire string
+		want error
+	}{
+		{buildMetaValueResponse(), "VA xyz\r\n", ErrMalformedResponse},
+		{buildMetaValueResponse(), "VA 5\r\nabc", io.ErrUnexpectedEOF},
+		{buildMetaValueResponse(), "VA 1\r\nabc\r\n", ErrMalformedResponse},
+		{buildMetaValueResponse(), "VALUE key 0 1\r\n", ErrMalformedResponse},
+		{buildClassicValuesResponse(1), "VA 1\r\n", ErrMalformedResponse},
+		{buildClassicValuesResponse(1), "VALUE key 0\r\n", ErrMalformedResponse},
+		{buildClassicValuesResponse(1), "VALUE key 0 1\r\na\r\n", io.EOF},
+	} {
+		require.ErrorIs(t, tt.resp.recv(t.Context(), newTestConn([]byte(tt.wire)), 0), tt.want, tt.wire)
+		tt.resp.release()
+	}
+}
+
+func TestLineResponsesDoNotReadValueBlocks(t *testing.T) {
+	limited := buildLimitedLineResponse(1)
+	defer limited.release()
+	require.NoError(t, limited.recv(t.Context(), newTestConn([]byte("VA 3\r\n")), 0))
+	require.Equal(t, [][]byte{[]byte("VA 3\r\n")}, limited.rawLines)
+
+	terminated := buildSpecEndLineResponse(_EndCRLFBytes, 2)
+	defer terminated.release()
+	require.NoError(t, terminated.recv(t.Context(), newTestConn([]byte("VALUE key 0 3\r\nEND\r\n")), 0))
+	require.Equal(t, [][]byte{[]byte("VALUE key 0 3\r\n"), _EndCRLFBytes}, terminated.rawLines)
+}
 
 func Test_ProtocolBuilder(t *testing.T) {
 	builder := newProtocolBuilder().
@@ -117,16 +175,28 @@ func Test_UDPReceive(t *testing.T) {
 		wantErr  error
 	}{
 		{
-			name:  "limited lines strip header only once",
-			build: func() *response { return buildLimitedLineResponse(2) },
+			name:     "limited response strips header",
+			build:    func() *response { return buildLimitedLineResponse(1) },
+			received: [][]byte{udpDatagram([]byte("STORED\r\n"))},
+			want:     [][]byte{[]byte("STORED\r\n")},
+		},
+		{
+			name:     "specific end line strips header only once",
+			build:    func() *response { return buildSpecEndLineResponse(_EndCRLFBytes, 2) },
+			received: [][]byte{udpDatagram([]byte("STAT pid 1\r\nEND\r\n"))},
+			want:     [][]byte{[]byte("STAT pid 1\r\n"), _EndCRLFBytes},
+		},
+		{
+			name:  "meta value strips header only once",
+			build: buildMetaValueResponse,
 			received: [][]byte{
 				udpDatagram([]byte("VA 9\r\n")), []byte("123456789\r\n"),
 			},
 			want: [][]byte{[]byte("VA 9\r\n"), []byte("123456789\r\n")},
 		},
 		{
-			name:  "specific end line strips header only once",
-			build: func() *response { return buildSpecEndLineResponse([]byte("END\r\n"), 3) },
+			name:  "classic values strip header only once",
+			build: func() *response { return buildClassicValuesResponse(1) },
 			received: [][]byte{
 				udpDatagram([]byte("VALUE key 0 9\r\n")), []byte("123456789\r\n"), []byte("END\r\n"),
 			},
@@ -134,19 +204,19 @@ func Test_UDPReceive(t *testing.T) {
 		},
 		{
 			name:     "empty result includes end line",
-			build:    func() *response { return buildSpecEndLineResponse([]byte("END\r\n"), 1) },
+			build:    func() *response { return buildClassicValuesResponse(1) },
 			received: [][]byte{udpDatagram([]byte("END\r\n"))},
 			want:     [][]byte{[]byte("END\r\n")},
 		},
 		{
-			name:     "limited response detects error after header",
-			build:    func() *response { return buildLimitedLineResponse(2) },
+			name:     "meta value detects miss after header",
+			build:    buildMetaValueResponse,
 			received: [][]byte{udpDatagram([]byte("EN kfoo\r\n"))},
 			wantErr:  ErrNotFound,
 		},
 		{
-			name:     "specific end response detects error after header",
-			build:    func() *response { return buildSpecEndLineResponse([]byte("END\r\n"), 1) },
+			name:     "classic values detect error after header",
+			build:    func() *response { return buildClassicValuesResponse(1) },
 			received: [][]byte{udpDatagram([]byte("SERVER_ERROR unavailable\r\n"))},
 			wantErr:  ErrServerError,
 		},
