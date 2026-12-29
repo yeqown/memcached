@@ -45,11 +45,14 @@ func TestMalformedValueFraming(t *testing.T) {
 		want error
 	}{
 		{buildMetaValueResponse(), "VA xyz\r\n", ErrMalformedResponse},
+		{buildMetaValueResponse(), "VA 4294967295\r\n", io.EOF},
+		{buildMetaValueResponse(), "VA 4294967296\r\n", ErrMalformedResponse},
 		{buildMetaValueResponse(), "VA 5\r\nabc", io.ErrUnexpectedEOF},
 		{buildMetaValueResponse(), "VA 1\r\nabc\r\n", ErrMalformedResponse},
 		{buildMetaValueResponse(), "VALUE key 0 1\r\n", ErrMalformedResponse},
 		{buildClassicValuesResponse(1), "VA 1\r\n", ErrMalformedResponse},
 		{buildClassicValuesResponse(1), "VALUE key 0\r\n", ErrMalformedResponse},
+		{buildClassicValuesResponse(1), "VALUE key 0 18446744073709551616\r\n", ErrMalformedResponse},
 		{buildClassicValuesResponse(1), "VALUE key 0 1\r\na\r\n", io.EOF},
 	} {
 		require.ErrorIs(t, tt.resp.recv(t.Context(), newTestConn([]byte(tt.wire)), 0), tt.want, tt.wire)

@@ -484,8 +484,8 @@ func (resp *response) readBlock(rr memcachedConn, header []byte, index int) erro
 	if len(fields) <= index {
 		return fmt.Errorf("missing value length: %w", ErrMalformedResponse)
 	}
-	n, err := parseUintFromBytesWidth(fields[index], 32)
-	if err != nil {
+	n, err := parseUintFromBytes(fields[index])
+	if err != nil || n > maxValueSize {
 		return fmt.Errorf("invalid value length: %w", ErrMalformedResponse)
 	}
 	// Bound the initial allocation even when the length is untrusted.
