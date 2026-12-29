@@ -1,6 +1,8 @@
 package memcached
 
 import (
+	"context"
+	"net"
 	"time"
 
 	memcodec "github.com/yeqown/memcached/codec"
@@ -11,6 +13,13 @@ import (
 
 // ClientOption is the option set pattern for the client.
 type ClientOption func(*clientOptions)
+
+// WithDialContext customizes data and probe connections, for example to use
+// a tls.Dialer. The function must honor ctx, support concurrent calls and
+// return a fresh, ready-to-use connection. Resolver I/O is independent.
+func WithDialContext(dial func(ctx context.Context, network, address string) (net.Conn, error)) ClientOption {
+	return func(o *clientOptions) { o.dial = dial }
+}
 
 type clientOptions struct {
 	picker picker.Picker
@@ -24,6 +33,7 @@ type clientOptions struct {
 	// node. Default is 5 seconds.
 	// (Connection Timeout)
 	dialTimeout time.Duration
+	dial        func(context.Context, string, string) (net.Conn, error)
 	// readTimeout is the timeout for reading from the connection.
 	// Default is 5 seconds.
 	// (Connection Timeout)

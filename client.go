@@ -89,7 +89,7 @@ func NewWithContext(ctx context.Context, addr string, opts ...ClientOption) (Cli
 				options.maxConns,
 				options.maxLifetime,
 				options.maxIdleTimeout,
-				createConnFactory(addr, options.dialTimeout, options.enableSASL, options.plainUsername, options.plainPassword),
+				createConnFactory(addr, options),
 			),
 			state:    atomic.Uint32{},
 			eligible: true,

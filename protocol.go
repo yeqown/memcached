@@ -80,6 +80,14 @@ type MetaItem struct {
 	// HitBefore is the flag to return whether item has been hit before as a 0 or 1.
 	// use MetaGetFlagReturnHitBefore() to get this value.
 	HitBefore bool
+	// Won is true when the server selects this request to refresh the item (W).
+	Won bool
+	// Stale is true when the server has marked the item as stale (X).
+	// The server can still return its value while it is being refreshed.
+	Stale bool
+	// AlreadyWon is true when an earlier request received W for this item (Z).
+	// The refresh may still be in progress.
+	AlreadyWon bool
 }
 
 func (m *MetaItem) String() string {
@@ -294,7 +302,7 @@ func buildGetsCommand(command string, keys ...string) (*request, *response) {
 		routingKey = []byte(keys[0])
 	}
 	req := buildRequest([]byte(command), routingKey, b.build())
-	resp := buildSpecEndLineResponse(_EndCRLFBytes, len(keys)*2+1)
+	resp := buildClassicValuesResponse(len(keys))
 
 	return req, resp
 }
@@ -318,7 +326,7 @@ func buildGetAndTouchesCommand(command string, expiry time.Duration, keys ...str
 		routingKey = []byte(keys[0])
 	}
 	req := buildRequest([]byte(command), routingKey, b.build())
-	resp := buildSpecEndLineResponse(_EndCRLFBytes, len(keys)*2+1)
+	resp := buildClassicValuesResponse(len(keys))
 
 	return req, resp
 }

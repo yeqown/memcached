@@ -1415,6 +1415,22 @@ func TestMemcachedIntegration(t *testing.T) {
 		return k
 	}
 
+	t.Run("binary value framing and meta fence", func(t *testing.T) {
+		ctx := t.Context()
+		k := key(t, "binary")
+		data := []byte("\x00\xff\n\r\nEND\r\nSERVER_ERROR\r\n")
+		require.NoError(t, c.Set(ctx, k, data, 0, time.Minute))
+		for range 2 {
+			got, err := c.MetaGet(ctx, []byte(k), MetaGetFlagReturnValue())
+			require.NoError(t, err)
+			require.Equal(t, data, got.Value)
+			require.NoError(t, c.MetaNoOp(ctx))
+			item, err := c.Get(ctx, k)
+			require.NoError(t, err)
+			require.Equal(t, data, item.Value)
+		}
+	})
+
 	t.Run("classic", func(t *testing.T) {
 		ctx := t.Context()
 		first, second := key(t, "classic-first"), key(t, "classic-second")
@@ -1797,4 +1813,23 @@ type singleInitializationMeterProvider struct {
 
 func (p singleInitializationMeterProvider) Meter(string, ...metric.MeterOption) metric.Meter {
 	return p.meter
+}
+
+func TestWithDialContext(t *testing.T) {
+	calls := 0
+	dialErr := errors.New("dial stopped")
+	c, err := New("localhost:11211", WithDialTimeout(2*time.Second), WithDialContext(func(ctx context.Context, network, address string) (net.Conn, error) {
+		calls++
+		require.Equal(t, "tcp", network)
+		require.Equal(t, "localhost:11211", address)
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.LessOrEqual(t, time.Until(deadline), 2*time.Second)
+		return nil, dialErr
+	}))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, c.Close()) }()
+	_, err = c.Version(t.Context())
+	require.ErrorIs(t, err, dialErr)
+	require.Equal(t, 1, calls)
 }

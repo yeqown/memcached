@@ -28,6 +28,18 @@ func Test_parseFlags(t *testing.T) {
 			want: MetaItem{CAS: 29, Flags: 123, TTL: 200, LastAccessedTime: 7, Size: 3, Opaque: 789, HitBefore: true},
 		},
 		{
+			name: "won recache", line: "HD W", startPos: 1,
+			want: MetaItem{Won: true},
+		},
+		{
+			name: "stale value with recache won", line: "VA 3 X W", startPos: 2,
+			want: MetaItem{Stale: true, Won: true},
+		},
+		{
+			name: "stale value with recache already won", line: "VA 3 X Z", startPos: 2,
+			want: MetaItem{Stale: true, AlreadyWon: true},
+		},
+		{
 			name: "nonexpiring TTL and miss", line: "HD t-1 h0", startPos: 1,
 			want: MetaItem{TTL: -1},
 		},
@@ -168,7 +180,7 @@ func Test_buildMetaArithmeticCommand(t *testing.T) {
 				O: 7, t: true, c: true, v: true, k: true,
 			},
 			wantRaw:   "ma foo C1 E2 N3 J4 D64 T6 MI O7 t c v k\r\n",
-			indicator: endIndicatorLimitedLines, lines: 2,
+			indicator: endIndicatorMetaValue,
 		},
 		{
 			name: "increment without value", wantRaw: "ma foo D64\r\n",
@@ -211,12 +223,12 @@ func Test_buildMetaGetCommand(t *testing.T) {
 				s: true, t: true, u: true, v: true, E: 2, N: 3, R: 4, T: 5,
 			},
 			wantRaw: "mg foo c f h k l O1 s t u v E2 N3 R4 T5\r\n", wantKey: "foo",
-			indicator: endIndicatorLimitedLines, lines: 2,
+			indicator: endIndicatorMetaValue,
 		},
 		{
 			name: "value and client flags", flags: metaGetFlags{v: true, f: true},
 			wantRaw: "mg foo f v\r\n", wantKey: "foo",
-			indicator: endIndicatorLimitedLines, lines: 2,
+			indicator: endIndicatorMetaValue,
 		},
 		{
 			name: "metadata only", wantRaw: "mg foo\r\n", wantKey: "foo",

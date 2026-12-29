@@ -72,7 +72,21 @@ type conn struct {
 
 // newConnWithContext dials a TCP connection
 func newConnContext(ctx context.Context, addr *resolver.Addr, dialTimeout time.Duration) (*conn, error) {
-	rawConn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, addr.Network, addr.Address)
+	return dialConn(ctx, addr, dialTimeout, nil)
+}
+
+func dialConn(ctx context.Context, addr *resolver.Addr, timeout time.Duration, dial func(context.Context, string, string) (net.Conn, error)) (*conn, error) {
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	rawConn, err := dial(ctx, addr.Network, addr.Address)
 	if err != nil {
 		return nil, fmt.Errorf("dialContext: %w", err)
 	}

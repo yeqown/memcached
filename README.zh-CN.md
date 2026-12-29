@@ -13,7 +13,7 @@
 | 能力 | bradfitz/gomemcache | 本项目 |
 | --- | --- | --- |
 | 逐调用 Context 与截止时间 | `Get(key)` / `Set(item)` 不接收调用方的 Context | `Get(ctx, key)` / `Set(ctx, ...)`；支持 Context 截止时间，并可分别设置连接、读取、写入超时 |
-| Meta 文本协议 | 没有 Meta 命令 API | `MetaGet`、`MetaSet`、`MetaDelete`、`MetaArithmetic`、`MetaDebug`、`MetaNoOp`；支持 CAS、TTL 等选项，但尚未暴露全部提前刷新响应标志 |
+| Meta 文本协议 | 没有 Meta 命令 API | `MetaGet`、`MetaSet`、`MetaDelete`、`MetaArithmetic`、`MetaDebug`、`MetaNoOp`；支持 CAS、TTL 等选项，并返回 W、X、Z 提前刷新与陈旧标志 |
 | 连接池限制 | 每个地址复用连接，可设置 `MaxIdleConns` | 每个节点一个池，可设置 `MaxConns`、连接寿命和空闲超时；并发拨号前预留容量 |
 | 值压缩 | 没有内置编解码器 | 可插拔 `Codec`；兼容 MC-COMPRESS 的 Deflate、LZ4、Snappy、Zstd 压缩 |
 | OpenTelemetry | 没有内置观测功能 | 按需启用链路追踪、操作指标和发现、拓扑指标 |
